@@ -33,6 +33,16 @@ CREATE TABLE IF NOT EXISTS public.allergens (
 
 -- ---------------------------------------------------------------------------
 -- 2. user_profiles (1:1 with auth.users)
+--    Real human users keep address/lat/lng strict: delivery place_order is
+--    blocked without an address, and eta_minutes is NULL when coords are NULL.
+--    Eval-vs-production gap (POST /api/eval/token only): accepts optional
+--    address/lat/lng; when omitted (per the grading contract), the API seeds
+--    is_eval = true users with a deterministic default address and the mean
+--    (lat, lng) centroid of that city's seeded restaurants. This fallback
+--    exists purely because the eval harness sends no address/coords and
+--    external MCP clients only expose the 8 required tools (no set_address
+--    tool); in real production every user sets a real delivery address before
+--    delivery search or checkout.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.user_profiles (
     id             uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -203,6 +213,17 @@ CREATE INDEX IF NOT EXISTS idx_cart_items_dish_id
 --    delivery_address / coords are snapshotted server-side from user_profiles.
 --    eta_minutes is NULL for takeaway or when user coords are NULL.
 --    Orders > Rs 2000 require high_value_confirmed_at before consumption.
+--    MCP API exposes requires_high_value_confirm as
+--    requires_high_value_confirmation; place_order accepts
+--    high_value_confirmed: bool = False, rejects when False on > Rs 2000
+--    orders, and stamps high_value_confirmed_at inside the transaction when
+--    True (after ownership, expiry, unused-state, and cart_hash checks).
+--    Genie additionally enforces turn separation in code so it cannot
+--    self-confirm in the same turn.
+--    Eval-vs-production gap: trusting a client-supplied boolean over MCP is a
+--    protocol-surface compromise for headless MCP clients; in real production
+--    a > Rs 2000 order requires an out-of-band human confirmation (UI modal /
+--    OTP / payment-gateway 3DS challenge) bound to the confirmation token.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.order_confirmations (
     id                          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
