@@ -122,7 +122,7 @@ def compute_city_centroid(coords: Sequence[tuple[float, float]]) -> tuple[float,
     return avg_lat, avg_lng
 
 
-def get_city_centroid(conn: psycopg.Connection, city: str) -> tuple[float, float]:
+async def get_city_centroid(conn: psycopg.AsyncConnection, city: str) -> tuple[float, float]:
     """Return mean (lat, lng) of seeded restaurants for `city`.
 
     TODO/DESIGN NOTE (eval-vs-real-world gap):
@@ -131,12 +131,12 @@ def get_city_centroid(conn: psycopg.Connection, city: str) -> tuple[float, float
     returns eta_minutes=None and delivery checkout is blocked until they set
     a real delivery address.
     """
-    with conn.cursor() as cur:
-        cur.execute(
+    async with conn.cursor() as cur:
+        await cur.execute(
             "SELECT AVG(lat), AVG(lng) FROM public.restaurants WHERE city = %s",
             (city,),
         )
-        row = cur.fetchone()
+        row = await cur.fetchone()
     if row is None or row[0] is None or row[1] is None:
         raise ValueError(f"No seeded restaurants found for city: {city!r}")
     return float(row[0]), float(row[1])
