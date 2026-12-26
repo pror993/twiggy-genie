@@ -6,23 +6,36 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.auth import router as auth_router
+from app.api.commerce import router as commerce_router
 from app.api.health import router as health_router
 from app.api.profile import router as profile_router
 from app.auth.jwks import JWKSJWTVerifier
 from app.auth.supabase import SupabaseAuthClient
 from app.config import Settings, get_settings
 from app.db import create_pool
+from app.mcp.server import create_mcp_app
+from app.services.guardrails import CommerceError
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    """Create and configure the FastAPI application."""
+    """Create and configure the FastAPI application with Streamable HTTP /mcp."""
+    resolved = settings or get_settings()
+
+    # Build MCP server + session_manager up front so lifespan can enter session_manager.run().
+    application: FastAPI
+    mcp_server, mcp_asgi_app = create_mcp_app(
+        resolved,
+        get_pool=lambda: application.state.db_pool,
+        get_verifier=lambda: application.state.jwt_verifier,
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        resolved = settings or get_settings()
         pool = create_pool(resolved)
         await pool.open(wait=True)
         http_client = httpx.AsyncClient(timeout=15.0)
@@ -40,7 +53,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             issuer=resolved.supabase_issuer,
         )
         try:
-            yield
+            async with mcp_server.session_manager.run():
+                yield
         finally:
             try:
                 await http_client.aclose()
@@ -48,9 +62,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await pool.close()
 
     application = FastAPI(title="Twiggy Genie API", version="0.1.0", lifespan=lifespan)
+
+    # CORSMiddleware wraps the entire app (strictly outside MCPAuthMiddleware) so browser
+    # OPTIONS /mcp preflights succeed without auth and expose Mcp-Session-Id.
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved.cors_allow_origins_list,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "Accept",
+            "Mcp-Session-Id",
+            "Mcp-Protocol-Version",
+            "Last-Event-Id",
+        ],
+        expose_headers=["Mcp-Session-Id"],
+    )
+
+    @application.exception_handler(CommerceError)
+    async def _commerce_error_handler(_request: Request, exc: CommerceError) -> JSONResponse:
+        return JSONResponse(status_code=exc.http_status, content=exc.to_payload())
+
     application.include_router(health_router)
     application.include_router(auth_router)
     application.include_router(profile_router)
+    application.include_router(commerce_router)
+
+    # Mount /mcp last at root so POST /mcp serves directly with no 307 trailing-slash redirect.
+    application.mount("/", mcp_asgi_app)
     return application
 
 
