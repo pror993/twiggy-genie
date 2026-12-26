@@ -1,0 +1,34 @@
+[project]
+name = "twiggy-genie"
+version = "0.1.0"
+description = "Twiggy commerce backend, Streamable HTTP MCP server, and Genie ordering agent."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "pydantic-settings",
+    "psycopg[binary,pool]",
+    "httpx",
+    "pyjwt[crypto]",
+    "mcp",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
