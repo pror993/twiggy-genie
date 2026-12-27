@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 from uuid import UUID
 
 import psycopg
 
 from app.schemas.auth import AuthUser
+from app.services.allergens import normalize_and_validate_allergens
+from app.services.cache import CacheBackend, profile_cache_key
 
 
 async def load_auth_user(
@@ -117,8 +120,12 @@ async def update_profile(
     default_budget: int,
     allergens: Sequence[str] | None,
     email: str | None = None,
+    cache: CacheBackend | None = None,
 ) -> AuthUser:
-    """Update user_profiles (and replace user_allergens when provided) atomically."""
+    """Update user_profiles (and replace user_allergens when provided) atomically.
+
+    Invalidates the profile cache strictly AFTER the transaction commits.
+    """
     async with conn.transaction(), conn.cursor() as cur:
         await cur.execute(
             """
@@ -148,7 +155,111 @@ async def update_profile(
                     """,
                     [(user_id, code) for code in allergens],
                 )
+    if cache is not None:
+        cache.delete(profile_cache_key(user_id))
     loaded = await load_auth_user(conn, user_id, email=email)
     if loaded is None:
         raise LookupError("User profile not found after update.")
     return loaded
+
+
+async def patch_profile_atomic(
+    conn: psycopg.AsyncConnection,
+    *,
+    user_id: UUID,
+    updates: dict[str, Any],
+    email: str | None = None,
+    cache: CacheBackend | None = None,
+) -> AuthUser:
+    """Atomically lock, merge, validate, and update a profile; invalidate cache post-commit.
+
+    Callers should pass a fresh IDLE connection so `conn.transaction()` issues a real
+    Postgres COMMIT (not a savepoint) before cache invalidation runs.
+    """
+    async with conn.transaction():
+        normalized_allergens: list[str] | None = None
+        if "allergens" in updates and updates["allergens"] is not None:
+            normalized_allergens = await normalize_and_validate_allergens(
+                conn, updates["allergens"]
+            )
+
+        async with conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT city, address, lat, lng, diet, default_budget, is_eval
+                FROM public.user_profiles
+                WHERE id = %s
+                FOR UPDATE
+                """,
+                (user_id,),
+            )
+            current = await cur.fetchone()
+            if current is None:
+                raise LookupError("User profile not found.")
+
+            city = updates.get("city", current[0])
+            address = updates["address"] if "address" in updates else current[1]
+            lat = updates["lat"] if "lat" in updates else current[2]
+            lng = updates["lng"] if "lng" in updates else current[3]
+            diet = updates.get("diet", current[4])
+            default_budget = updates.get("default_budget", current[5])
+            is_eval = bool(current[6])
+
+            if (lat is None) != (lng is None):
+                raise ValueError("lat and lng must both be set or both be null.")
+
+            await cur.execute(
+                """
+                UPDATE public.user_profiles
+                SET city = %s,
+                    address = %s,
+                    lat = %s,
+                    lng = %s,
+                    diet = %s,
+                    default_budget = %s
+                WHERE id = %s
+                """,
+                (city, address, lat, lng, diet, default_budget, user_id),
+            )
+            if normalized_allergens is not None:
+                await cur.execute(
+                    "DELETE FROM public.user_allergens WHERE user_id = %s",
+                    (user_id,),
+                )
+                if normalized_allergens:
+                    await cur.executemany(
+                        """
+                        INSERT INTO public.user_allergens (user_id, allergen_code)
+                        VALUES (%s, %s)
+                        """,
+                        [(user_id, code) for code in normalized_allergens],
+                    )
+                final_allergens = tuple(normalized_allergens)
+            else:
+                await cur.execute(
+                    """
+                    SELECT allergen_code
+                    FROM public.user_allergens
+                    WHERE user_id = %s
+                    ORDER BY allergen_code
+                    """,
+                    (user_id,),
+                )
+                final_allergens = tuple(row[0] for row in await cur.fetchall())
+
+    # Cache invalidation executes strictly AFTER conn.transaction() exits.
+    if cache is not None:
+        cache.delete(profile_cache_key(user_id))
+
+    return AuthUser(
+        id=user_id,
+        email=email,
+        city=city,
+        address=address,
+        lat=lat,
+        lng=lng,
+        diet=diet,
+        allergens=final_allergens,
+        default_budget=default_budget,
+        is_eval=is_eval,
+    )

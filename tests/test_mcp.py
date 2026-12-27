@@ -180,11 +180,18 @@ def test_mcp_transport_security_rejects_disallowed_host_421(
 ) -> None:
     user = _test_user()
 
-    async def _fake_resolve(_token: str, _verifier: object, _conn: object) -> AuthUser:
+    async def _fake_resolve(
+        _token: str,
+        *,
+        verifier: object,
+        pool: object,
+        cache: object = None,
+        cache_ttl_seconds: float = 20.0,
+    ) -> AuthUser:
         return user
 
     monkeypatch.setattr(main_module, "create_pool", lambda _settings: _DummyPool())
-    monkeypatch.setattr(mcp_server_module, "resolve_user_from_token", _fake_resolve)
+    monkeypatch.setattr(mcp_server_module, "resolve_user_without_pinning", _fake_resolve)
     app = create_app(settings=_fake_settings())
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         resp = client.post(

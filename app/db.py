@@ -22,6 +22,8 @@ def create_pool(settings: Settings) -> AsyncConnectionPool:
         min_size=settings.db_pool_min_size,
         max_size=settings.db_pool_max_size,
         timeout=10.0,
+        # Fail fast on dropped cross-region TCP handshakes so pool workers retry promptly.
+        kwargs={"connect_timeout": 8},
         open=False,
     )
 

@@ -79,6 +79,8 @@ class RestaurantSearchResponse(BaseModel):
 
 
 class RestaurantMeta(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     id: str
     name: str
     city: str
