@@ -1,0 +1,762 @@
+.stall {
+  /* Height taken by the awning above the pane and the counter below it. */
+  --stall-chrome: 184px;
+  display: grid;
+  grid-template-columns: minmax(0, 660px) 340px;
+  justify-content: center;
+  align-items: start;
+  gap: 28px;
+  padding: 16px 16px 76px;
+}
+
+.pane {
+  border: 14px solid transparent;
+  border-image: var(--frame) 14 / 14px round;
+  background: var(--pane) padding-box;
+  backdrop-filter: blur(14px);
+}
+
+.page {
+  display: grid;
+  gap: 1.25rem;
+  justify-items: stretch;
+  max-height: calc(100dvh - var(--stall-chrome));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1.25rem;
+}
+
+.page:focus {
+  outline: none;
+}
+
+.page.wide {
+  grid-column: 1 / -1;
+  width: min(100%, 860px);
+}
+
+.page > .quiet,
+.page > button {
+  justify-self: start;
+}
+
+.sheet {
+  display: grid;
+  gap: 1.1rem;
+}
+
+.pane.sheet {
+  padding: 1.5rem;
+}
+
+/* Log in */
+
+.entry {
+  grid-template-columns: minmax(0, 480px) minmax(0, 460px);
+  align-items: center;
+  gap: 48px;
+  min-height: calc(100dvh - 90px);
+}
+
+.film-poster {
+  align-self: start;
+  rotate: -2deg;
+  margin-top: 2.5rem;
+  padding: 1.75rem 1.5rem 1.5rem;
+  border: 14px solid transparent;
+  border-image: var(--frame) 14 / 14px round;
+  background: var(--enamel) padding-box;
+}
+
+[data-shift="night"] .film-poster {
+  background-color: #1b1f5a;
+}
+
+.film-poster h1 {
+  color: var(--signal);
+  font-size: clamp(3rem, 6.4vw, 5.5rem);
+  line-height: 1;
+  text-shadow:
+    2px 2px 0 #c8202a,
+    4px 4px 0 #c8202a,
+    6px 6px 0 #c8202a,
+    8px 8px 0 #1b1030,
+    10px 10px 0 #1b1030;
+}
+
+[data-shift="night"] .film-poster h1 {
+  color: #f6e7b4;
+  text-shadow:
+    2px 2px 0 #35308a,
+    4px 4px 0 #35308a,
+    6px 6px 0 #0b1030;
+}
+
+.film-poster p {
+  margin-top: 1.5rem;
+  color: #fff;
+  font-weight: 600;
+}
+
+/* Sign-up asks for more, so the form takes the poster's space and pairs its fields. */
+.signup {
+  grid-template-columns: minmax(0, 860px);
+}
+
+.signup .film-poster {
+  display: none;
+}
+
+@media (min-width: 761px) {
+  .sheet.paired {
+    grid-template-columns: 1fr 1fr;
+    align-items: start;
+    gap: 1rem 1.75rem;
+  }
+
+  .sheet.paired > :is(h2, .notice) {
+    grid-column: 1 / -1;
+  }
+
+  .paired .location {
+    grid-row: span 2;
+  }
+}
+
+.location {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+/* Chat */
+
+.chat {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  height: calc(100dvh - var(--stall-chrome));
+  min-height: 420px;
+}
+
+.chat-log {
+  overflow-y: auto;
+  padding: 1.25rem;
+  overscroll-behavior: contain;
+}
+
+.turns {
+  display: grid;
+  gap: 2rem;
+}
+
+.welcome {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.welcome h1 {
+  font-size: 2.75rem;
+}
+
+.ideas {
+  display: grid;
+  gap: 0.6rem;
+  justify-items: start;
+  margin-block: 0.75rem;
+}
+
+.ideas button {
+  text-align: left;
+}
+
+.ideas button:hover {
+  background: var(--signal);
+  color: #1b1030;
+}
+
+.welcome-profile {
+  color: var(--ink-soft);
+}
+
+.turn {
+  display: grid;
+  gap: 0.9rem;
+  justify-items: start;
+}
+
+.said {
+  justify-self: end;
+  max-width: 85%;
+  padding: 0.5rem 1rem;
+  background: var(--action);
+  color: var(--action-ink);
+  font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.reply {
+  display: grid;
+  gap: 0.6rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.reply ul,
+.reply ol {
+  display: grid;
+  gap: 0.2rem;
+  padding-left: 1.25rem;
+  list-style: square;
+}
+
+.reply ol {
+  list-style: decimal;
+}
+
+.steps {
+  display: grid;
+  gap: 0.15rem;
+  width: 100%;
+  padding-left: 0.9rem;
+  border-left: 4px solid var(--rule);
+  color: var(--ink-soft);
+}
+
+.steps summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.steps .running summary {
+  color: var(--ink);
+  animation: working 1.1s ease-in-out infinite alternate;
+}
+
+.steps .blocked summary {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.steps code {
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+
+@keyframes working {
+  to {
+    opacity: 0.45;
+  }
+}
+
+.composer {
+  display: flex;
+  align-items: end;
+  gap: 0.6rem;
+  padding: 0.9rem;
+  border-top: 3px solid var(--rule);
+}
+
+.composer textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.75rem;
+  max-height: 9rem;
+  padding: 0.55rem 0.8rem;
+  border: 2px solid var(--rule);
+  border-radius: 0;
+  background: var(--field);
+  resize: none;
+  field-sizing: content;
+}
+
+.composer button {
+  min-height: 2.75rem;
+}
+
+.new-chat {
+  justify-self: start;
+}
+
+/* Bill */
+
+.bill {
+  --tooth: 10px;
+  display: grid;
+  gap: 0.6rem;
+  width: min(100%, 420px);
+  padding: 1.1rem 1.1rem calc(1.1rem + var(--tooth));
+  background: #ffe45c;
+  color: #1b1030;
+  mask: conic-gradient(from -45deg at bottom, transparent, #000 1deg 89deg, transparent 90deg) 50% / calc(var(--tooth) * 2) 100%;
+}
+
+.bill .over {
+  color: #a00526;
+}
+
+.bill li,
+.order-items li {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.bill .total {
+  padding-top: 0.5rem;
+  border-top: 2px dashed #1b1030;
+}
+
+.bill-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.bill button {
+  border-color: #1b1030;
+  background: #fff;
+}
+
+.bill button.primary {
+  background: var(--rani);
+  color: #fff;
+  box-shadow: 3px 3px 0 #1b1030;
+}
+
+/* Order tracking */
+
+.tracker {
+  display: grid;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+.tracker-status {
+  font-size: 1.125rem;
+}
+
+.tracker-status a {
+  margin-left: 0.75rem;
+}
+
+.road {
+  position: relative;
+  height: 58px;
+  margin-inline: 10%;
+  border-bottom: 5px solid var(--outline);
+}
+
+[data-shift="night"] .road {
+  border-color: var(--rule);
+}
+
+.scooter {
+  position: absolute;
+  bottom: -3px;
+  width: 74px;
+  translate: -50% 0;
+  transition: left 1.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.stages {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  text-align: center;
+  font-size: 0.95rem;
+  line-height: 1.3;
+}
+
+.stages li {
+  display: grid;
+  align-content: start;
+  color: var(--ink-soft);
+}
+
+.stages .reached span {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+/* Tiffin */
+
+.tiffin {
+  --steel: linear-gradient(90deg, #8f98a8, #e9edf3 14%, #c3cad5 38%, #f7f9fb 58%, #b4bcc9 84%, #7f8898);
+  position: sticky;
+  top: 16px;
+  margin-top: 172px;
+  color: #1b1030;
+}
+
+[data-shift="night"] .tiffin {
+  --steel: linear-gradient(90deg, #59638f, #b3bcdf 14%, #8b96c2 38%, #ccd3ee 58%, #7e89b6 84%, #4b5480);
+}
+
+.tiffin summary {
+  display: grid;
+  list-style: none;
+  cursor: pointer;
+}
+
+.tiffin summary::-webkit-details-marker {
+  display: none;
+}
+
+.tiffin-handle {
+  justify-self: center;
+  width: 92px;
+  height: 30px;
+  border: 9px solid #7f8898;
+  border-bottom: 0;
+  border-radius: 40px 40px 0 0;
+}
+
+.tiffin-lid,
+.tier,
+.tiffin-base {
+  border: 3px solid #1b1030;
+  background: var(--steel);
+}
+
+.tiffin-lid {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  padding: 0.7rem 1.4rem 0.4rem;
+  border-radius: 60px 60px 6px 6px / 34px 34px 6px 6px;
+  font: 400 1.25rem/1.4 var(--sign);
+}
+
+.tiffin-lid span:last-child {
+  font: 600 1rem/1.4 "Mukta", sans-serif;
+}
+
+/* A tall order scrolls inside the tiffin, so Review order stays in reach. */
+.tiers {
+  max-height: max(110px, calc(100dvh - 560px));
+  overflow-y: auto;
+}
+
+.tier {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 0.3rem 0.6rem;
+  margin: 3px 7px 0;
+  padding: 0.6rem 0.9rem;
+  border-radius: 6px 6px 18px 18px;
+  animation: stack 0.35s cubic-bezier(0.3, 1.5, 0.6, 1);
+}
+
+@keyframes stack {
+  from {
+    translate: 0 -26px;
+    opacity: 0;
+  }
+}
+
+.tier-name {
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.tier-price {
+  font-weight: 700;
+}
+
+.tier-warning {
+  grid-column: 1 / -1;
+  color: #a00526;
+  font-weight: 600;
+}
+
+.tier-empty {
+  display: block;
+  padding-block: 1.4rem;
+}
+
+.stepper {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+}
+
+.stepper button {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  min-height: 2.25rem;
+  padding: 0;
+  border-color: #1b1030;
+  background: #fff;
+}
+
+.stepper output {
+  min-width: 2.25rem;
+  text-align: center;
+  font-weight: 700;
+}
+
+.tiffin-base {
+  display: grid;
+  gap: 0.35rem;
+  margin: 3px 7px 0;
+  padding: 0.8rem 1rem 1.1rem;
+  border-radius: 6px 6px 26px 26px;
+}
+
+.tiffin-base .over {
+  color: #a00526;
+}
+
+.tiffin-base .primary {
+  border-color: #1b1030;
+  background: var(--rani);
+  color: #fff;
+  box-shadow: 3px 3px 0 #1b1030;
+}
+
+.tiffin .notice {
+  margin: 3px 7px 0;
+  background: #fff;
+}
+
+.tiffin .loading {
+  padding: 1rem;
+  background: #fff;
+  color: #1b1030;
+}
+
+/* Browse */
+
+.filters {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  align-items: end;
+  gap: 0.75rem;
+}
+
+.filters .search {
+  grid-column: 1 / 4;
+}
+
+.filters button {
+  min-height: 2.75rem;
+}
+
+.filters .check {
+  grid-column: 1 / -1;
+}
+
+.matchboxes {
+  display: grid;
+  gap: 1.1rem;
+}
+
+.matchboxes[aria-busy="true"] {
+  opacity: 0.6;
+}
+
+.matchboxes li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: 1rem;
+}
+
+.matchboxes img,
+.menu-head img {
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  border: 3px solid var(--outline);
+  box-shadow: 5px 5px 0 var(--action);
+}
+
+.matchboxes .closed img {
+  filter: grayscale(1);
+  box-shadow: none;
+}
+
+.matchboxes h2 a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.matchboxes h2 a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.matchboxes li:hover h2 a {
+  text-decoration: underline;
+}
+
+.menu-head {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  align-items: end;
+  gap: 1.25rem;
+}
+
+.dishes {
+  display: grid;
+}
+
+.dish {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  align-items: center;
+  gap: 0.25rem 0.9rem;
+  padding-block: 0.8rem;
+  border-top: 2px solid var(--rule);
+}
+
+.dish h3 {
+  font: 600 1.0625rem/1.3 "Mukta", sans-serif;
+}
+
+.dish-price {
+  font-weight: 700;
+}
+
+.dish.unsafe h3 {
+  text-decoration: line-through;
+}
+
+.order-items {
+  display: grid;
+  gap: 0.4rem;
+}
+
+/* Leave Sheru room on the left. */
+@media (min-width: 1360px) {
+  .stall:not(.entry),
+  .signup {
+    padding-left: 160px;
+  }
+}
+
+/* Short laptop screens */
+@media (max-height: 720px) and (min-width: 761px) {
+  .entry {
+    padding-block: 8px;
+  }
+
+  .entry .sheet {
+    padding-block: 0.75rem;
+    gap: 0.75rem 1.75rem;
+  }
+}
+
+/* Smaller screens */
+
+@media (max-width: 1080px) and (min-width: 761px) {
+  .stall:not(.entry) {
+    grid-template-columns: minmax(0, 1fr) 290px;
+  }
+
+  .page:only-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 760px) {
+  .stall,
+  .entry {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 14px;
+    padding: 112px 8px 72px;
+  }
+
+  .stall {
+    --stall-chrome: 322px;
+  }
+
+  /* Longer screens use the space the animals take on the chat screen. */
+  .stall:has(.page) {
+    --stall-chrome: 222px;
+    padding-top: 12px;
+  }
+
+  .stall:has(.page):not(:has(.tiffin)) {
+    --stall-chrome: 158px;
+    padding-bottom: 8px;
+  }
+
+  .signup {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .entry {
+    padding-bottom: 16px;
+  }
+
+  .film-poster {
+    margin-top: 0;
+    padding: 0.75rem;
+  }
+
+  .film-poster h1 {
+    font-size: 2.25rem;
+  }
+
+  .film-poster p {
+    margin-top: 0.5rem;
+  }
+
+  .welcome h1 {
+    font-size: 2rem;
+  }
+
+  .filters {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .filters .search,
+  .filters > button {
+    grid-column: 1 / -1;
+  }
+
+  .field-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dish {
+    grid-template-columns: auto 1fr auto;
+  }
+
+  .dish > button {
+    grid-column: 3;
+  }
+
+  /* The tiffin sits on the counter: a lid with the total, opening upward. */
+  .tiffin {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 3;
+    margin: 0;
+    max-height: 75dvh;
+    overflow-y: auto;
+  }
+
+  .tiffin-handle {
+    height: 16px;
+  }
+
+  .tiers {
+    max-height: 40dvh;
+  }
+
+  .tier,
+  .tiffin-base {
+    margin-inline: 0;
+    border-radius: 6px;
+  }
+}

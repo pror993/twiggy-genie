@@ -1,0 +1,343 @@
+.scene {
+  --dusk: 1.4s cubic-bezier(0.5, 0, 0.2, 1);
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  background: #e8b400;
+  transition: background var(--dusk);
+}
+
+[data-shift="night"] .scene {
+  background: linear-gradient(#0f1540, #2b3a7a);
+}
+
+.scene > * {
+  position: absolute;
+}
+
+.scene-wall {
+  inset: 0;
+  background: url("/art/wall.webp") center / cover;
+  transition:
+    opacity var(--dusk),
+    filter var(--dusk);
+}
+
+/* The same posters by moonlight: they lose their colour before they lose their shape. */
+[data-shift="night"] .scene-wall {
+  opacity: 0.1;
+  filter: grayscale(0.7);
+  mix-blend-mode: luminosity;
+}
+
+.scene-stars {
+  inset: 0;
+  opacity: 0;
+  background: url("/art/stars.svg") 0 0 / 640px;
+  transition: opacity var(--dusk);
+}
+
+[data-shift="night"] .scene-stars {
+  opacity: 1;
+}
+
+/* Sun at the top of the wheel and moon at the bottom, so half a turn sets one and raises the other. */
+.scene-wheel {
+  --radius: 66vh;
+  left: calc(50% - 540px);
+  bottom: calc(var(--radius) * -1 + 40px);
+  width: calc(var(--radius) * 2);
+  height: calc(var(--radius) * 2);
+  translate: -50% 0;
+  transition: rotate var(--dusk);
+}
+
+[data-shift="night"] .scene-wheel {
+  rotate: 180deg;
+}
+
+.orb {
+  position: absolute;
+  left: 50%;
+  width: 620px;
+  height: 620px;
+  border-radius: 50%;
+  translate: -50% 0;
+}
+
+.orb-sun {
+  top: -240px;
+  background:
+    radial-gradient(circle, #d30f5f 0 27%, #1b1030 27% 28%, #ffd21a 28% 31%, #1b1030 31% 32%, transparent 32%),
+    repeating-conic-gradient(#ffd21a 0 7.5deg, #c8202a 7.5deg 15deg);
+  border: 6px solid #1b1030;
+  box-shadow: 0 0 0 12px #ffd21a, 0 0 0 18px #1b1030;
+}
+
+.orb-moon {
+  bottom: -240px;
+  background:
+    radial-gradient(circle, #f6e7b4 0 28%, transparent 28.4%),
+    repeating-conic-gradient(rgb(246 231 180 / 0.1) 0 7.5deg, transparent 7.5deg 15deg);
+  mask: radial-gradient(circle, #000 30%, transparent 70%);
+}
+
+.sheru {
+  left: max(-14px, calc(50% - 716px));
+  bottom: 44px;
+  width: 290px;
+  transition: filter var(--dusk);
+}
+
+.twiggy {
+  right: max(-16px, calc(50% - 740px));
+  top: 84px;
+  width: 330px;
+  transition: filter var(--dusk);
+}
+
+[data-shift="night"] .sheru {
+  filter: brightness(0.62) saturate(0.75);
+}
+
+.eyes-closed,
+[data-shift="night"] .sheru .eyes-open,
+:root:not([data-shift="night"]) .twiggy .eyes-open {
+  display: none;
+}
+
+[data-shift="night"] .sheru .eyes-closed,
+:root:not([data-shift="night"]) .twiggy .eyes-closed {
+  display: inline;
+}
+
+[data-shift="night"] .sheru-mouth {
+  visibility: hidden;
+}
+
+/* One bulb hangs from every second scallop. */
+.scene-bulbs {
+  --glass: #fff7d1;
+  --glow: transparent;
+  top: 84px;
+  width: 100%;
+  height: 60px;
+  background: radial-gradient(circle at 44px 20px, var(--glass) 0 6px, #1b1030 6.5px 8px, var(--glow) 8.5px, transparent 34px) 0 0 / 88px 60px repeat-x;
+}
+
+[data-shift="night"] .scene-bulbs {
+  --glass: #ffd77a;
+  --glow: rgb(255 176 0 / 0.5);
+}
+
+.scene-counter {
+  inset: auto 0 0;
+  display: flex;
+  justify-content: space-around;
+  align-items: center;
+  height: 52px;
+  border-block: 5px solid #1b1030;
+  background: var(--rani);
+  color: var(--signal);
+  font: 400 1.5rem/1 var(--sign);
+  white-space: nowrap;
+  transition: background var(--dusk);
+}
+
+[data-shift="night"] .scene-counter {
+  background: #2a1a55;
+  color: #8f86c4;
+}
+
+/* The awning is the app header; the pane below it is what the stall serves. */
+.awning {
+  position: relative;
+  z-index: 2;
+  padding-bottom: 20px;
+  --stripe: 44px;
+  background: repeating-linear-gradient(90deg, #c8202a 0 var(--stripe), #ffd21a 0 calc(var(--stripe) * 2));
+  mask:
+    linear-gradient(#000 0 0) top / 100% calc(100% - 20px) no-repeat,
+    radial-gradient(circle at 50% 0, #000 21px, transparent 21.5px) bottom left / var(--stripe) 21px repeat-x;
+}
+
+[data-shift="night"] .awning {
+  background: repeating-linear-gradient(90deg, #241a5c 0 var(--stripe), #35308a 0 calc(var(--stripe) * 2));
+}
+
+.awning-row {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  max-width: 1320px;
+  margin-inline: auto;
+  padding: 0.6rem 1rem;
+}
+
+.signboard,
+.awning nav,
+.shift-switch {
+  border: 3px solid #1b1030;
+  background: var(--bottle);
+}
+
+.signboard {
+  padding: 0.2rem 1rem 0.1rem;
+  color: var(--signal);
+  font: 400 1.75rem/1.3 var(--sign);
+  text-decoration: none;
+  text-shadow: 2px 2px 0 #1b1030;
+  white-space: nowrap;
+}
+
+/* The one sign left lit after dark. */
+[data-shift="night"] .signboard {
+  background: #1b1030;
+  color: var(--marigold);
+  border-color: var(--marigold);
+  text-shadow: 0 0 14px rgb(255 176 0 / 0.75);
+}
+
+.awning nav {
+  display: flex;
+  margin-left: auto;
+  background: #1b1030;
+}
+
+.awning nav a {
+  display: grid;
+  place-items: center;
+  min-height: 2.5rem;
+  padding: 0 1rem;
+  color: #fff;
+  text-decoration: none;
+}
+
+.awning nav a.active {
+  background: var(--signal);
+  color: #1b1030;
+}
+
+.awning :focus-visible {
+  outline-color: #fff;
+  outline-offset: -5px;
+}
+
+.shift-switch {
+  display: flex;
+  background: #1b1030;
+}
+
+.awning-row > .shift-switch:nth-child(2) {
+  margin-left: auto;
+}
+
+.shift-switch label {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  cursor: pointer;
+}
+
+.shift-switch input {
+  position: absolute;
+  opacity: 0;
+}
+
+.shift-switch svg {
+  width: 1.3rem;
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.shift-switch label:has(:checked) {
+  background: var(--signal);
+}
+
+.shift-switch label:has(:checked) svg {
+  stroke: #1b1030;
+}
+
+.shift-switch label:has(:focus-visible) {
+  outline: 3px solid #fff;
+  outline-offset: -5px;
+}
+
+@media (max-width: 1180px) {
+  .sheru {
+    width: 220px;
+    left: -40px;
+  }
+
+  .scene-wheel {
+    left: 10%;
+  }
+}
+
+@media (max-width: 760px) {
+  .awning-row {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.4rem;
+    padding: 0.4rem 0.5rem;
+  }
+
+  .signboard {
+    font-size: 1.375rem;
+  }
+
+  .awning nav {
+    order: 3;
+    width: 100%;
+    margin: 0;
+  }
+
+  .awning nav a {
+    flex: 1;
+    padding: 0 0.25rem;
+  }
+
+  /* No side margins on a phone, so the pair sit on top of the pane instead. */
+  .sheru {
+    top: 116px;
+    bottom: auto;
+    left: 6px;
+    width: 118px;
+  }
+
+  .twiggy {
+    top: 124px;
+    right: -12px;
+    width: 172px;
+  }
+
+  .scene-wheel {
+    --radius: 100vh;
+    left: 65px;
+    bottom: auto;
+    top: 150px;
+  }
+
+  .orb {
+    width: 320px;
+    height: 320px;
+  }
+
+  .orb-sun {
+    top: -120px;
+  }
+
+  .orb-moon {
+    bottom: -120px;
+  }
+
+  .scene-bulbs,
+  .scene-counter {
+    display: none;
+  }
+}
