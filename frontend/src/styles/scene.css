@@ -26,8 +26,8 @@
 
 /* The same posters by moonlight: they lose their colour before they lose their shape. */
 [data-shift="night"] .scene-wall {
-  opacity: 0.1;
-  filter: grayscale(0.7);
+  opacity: 0.24;
+  filter: grayscale(0.55);
   mix-blend-mode: luminosity;
 }
 
@@ -179,6 +179,7 @@
 .awning nav,
 .shift-switch {
   border: 3px solid #1b1030;
+  border-radius: 12px;
   background: var(--bottle);
 }
 
@@ -197,6 +198,11 @@
   color: var(--marigold);
   border-color: var(--marigold);
   text-shadow: 0 0 14px rgb(255 176 0 / 0.75);
+}
+
+.awning nav,
+.shift-switch {
+  overflow: hidden;
 }
 
 .awning nav {
