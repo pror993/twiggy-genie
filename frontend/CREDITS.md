@@ -1,6 +1,6 @@
 # Artwork credits
 
-`public/art/wall.webp` and the cuisine labels combine two sources.
+`public/art/wall.webp` and the cuisine labels combine three sources.
 
 ## Historic matchbox labels
 
@@ -19,10 +19,24 @@ Scans of Indian matchbox labels from the 1940s, from Wikimedia Commons, where ea
 - [Matchbox label - Fisherman - India (circa 1920s) - MBP1510465314.jpg](https://commons.wikimedia.org/wiki/File:Matchbox_label_-_Fisherman_-_India_(circa_1920s)_-_MBP1510465314.jpg)
 - [Matchbox label - Flaming Lantern - India (circa 1940s) - MBP1439181288.jpg](https://commons.wikimedia.org/wiki/File:Matchbox_label_-_Flaming_Lantern_-_India_(circa_1940s)_-_MBP1439181288.jpg)
 
+## Kalighat paintings and woodcut
+
+Everyday scenes made for sale in Calcutta's bazaars around 1880 to 1890, from the Cleveland Museum
+of Art's open access collection (CC0). Colour and contrast were strengthened, and the woodcut was
+tinted.
+
+- [Maid bringing a hookah to a lady (recto), from a Kalighat album](https://clevelandart.org/art/2003.107.a)
+- [English Babu (Native Indian Clerk) Holding a Hookah](https://clevelandart.org/art/2003.145)
+- [Woman Playing Music (recto), from a Kalighat album](https://clevelandart.org/art/2003.133.a)
+- [Man Seated in a European Chair Smoking a Margila Pipe, from a Kalighat album](https://clevelandart.org/art/1984.221)
+- [Barber Cleaning a Woman’s Ear](https://clevelandart.org/art/2003.117)
+- [Mahant of Tarakeshwar Rides on an Elephant](https://clevelandart.org/art/2003.104)
+- [A Barber Cleaning the Ear of a Courtesan](https://clevelandart.org/art/2003.118)
+
 ## Original artwork
 
-Sheru, Twiggy, the Noodle Mail, Tandoor Raja, Mirchi No. 1 and Kulfi Queen labels, the "Bhookh Ke
-Geet" record sleeve, and the borders were drawn for this project.
+Sheru, Twiggy, the borders, and the Noodle Mail, Tandoor Raja, Mirchi No. 1, Kulfi Queen, Sheru Brand
+and Twiggy Brand labels were drawn for this project.
 
 ## Fonts
 

@@ -26,8 +26,8 @@
 
 /* The same posters by moonlight: they lose their colour before they lose their shape. */
 [data-shift="night"] .scene-wall {
-  opacity: 0.1;
-  filter: grayscale(0.7);
+  opacity: 0.24;
+  filter: grayscale(0.55);
   mix-blend-mode: luminosity;
 }
 
@@ -85,14 +85,14 @@
 
 .sheru {
   left: max(-14px, calc(50% - 716px));
-  bottom: 44px;
+  bottom: 30px;
   width: 290px;
   transition: filter var(--dusk);
 }
 
 .twiggy {
   right: max(-16px, calc(50% - 740px));
-  top: 84px;
+  top: 54px;
   width: 330px;
   transition: filter var(--dusk);
 }
@@ -116,11 +116,11 @@
   visibility: hidden;
 }
 
-/* One bulb hangs from every second scallop. */
+/* A string of bulbs under the fascia. */
 .scene-bulbs {
   --glass: #fff7d1;
   --glow: transparent;
-  top: 84px;
+  top: 58px;
   width: 100%;
   height: 60px;
   background: radial-gradient(circle at 44px 20px, var(--glass) 0 6px, #1b1030 6.5px 8px, var(--glow) 8.5px, transparent 34px) 0 0 / 88px 60px repeat-x;
@@ -136,97 +136,99 @@
   display: flex;
   justify-content: space-around;
   align-items: center;
-  height: 52px;
-  border-block: 5px solid #1b1030;
-  background: var(--rani);
-  color: var(--signal);
-  font: 400 1.5rem/1 var(--sign);
+  height: 36px;
+  border-top: 2px solid #c99a3b;
+  background: #4a0d1f;
+  color: #f3e2b3;
+  font: 400 1.0625rem/1 var(--sign);
   white-space: nowrap;
   transition: background var(--dusk);
 }
 
 [data-shift="night"] .scene-counter {
-  background: #2a1a55;
-  color: #8f86c4;
+  background: #12163c;
+  color: #8f97cc;
 }
 
-/* The awning is the app header; the pane below it is what the stall serves. */
+/* The shopfront is the app header: a painted fascia with only a fine valance below it. */
 .awning {
+  --fascia: #4a0d1f;
+  --ivory: #f3e2b3;
   position: relative;
   z-index: 2;
-  padding-bottom: 20px;
-  --stripe: 44px;
-  background: repeating-linear-gradient(90deg, #c8202a 0 var(--stripe), #ffd21a 0 calc(var(--stripe) * 2));
+  padding-bottom: 10px;
+  background:
+    repeating-linear-gradient(90deg, var(--fascia) 0 14px, var(--ivory) 0 28px) bottom / 100% 10px no-repeat,
+    linear-gradient(#c99a3b 0 0) 0 calc(100% - 10px) / 100% 2px no-repeat,
+    var(--fascia);
   mask:
-    linear-gradient(#000 0 0) top / 100% calc(100% - 20px) no-repeat,
-    radial-gradient(circle at 50% 0, #000 21px, transparent 21.5px) bottom left / var(--stripe) 21px repeat-x;
+    linear-gradient(#000 0 0) top / 100% calc(100% - 7px) no-repeat,
+    radial-gradient(circle at 50% 0, #000 6.5px, transparent 7px) bottom left / 14px 7px repeat-x;
+  transition: background-color var(--dusk, 1.4s);
 }
 
 [data-shift="night"] .awning {
-  background: repeating-linear-gradient(90deg, #241a5c 0 var(--stripe), #35308a 0 calc(var(--stripe) * 2));
+  --fascia: #12163c;
+  --ivory: #3a4484;
 }
 
 .awning-row {
   display: flex;
   align-items: center;
-  gap: 1rem;
+  gap: 1.5rem;
   max-width: 1320px;
+  min-height: 52px;
   margin-inline: auto;
-  padding: 0.6rem 1rem;
-}
-
-.signboard,
-.awning nav,
-.shift-switch {
-  border: 3px solid #1b1030;
-  background: var(--bottle);
+  padding: 0 1rem;
 }
 
 .signboard {
-  padding: 0.2rem 1rem 0.1rem;
-  color: var(--signal);
-  font: 400 1.75rem/1.3 var(--sign);
+  color: #f0b93a;
+  font: 400 1.5rem/1.2 var(--sign);
   text-decoration: none;
-  text-shadow: 2px 2px 0 #1b1030;
   white-space: nowrap;
 }
 
 /* The one sign left lit after dark. */
 [data-shift="night"] .signboard {
-  background: #1b1030;
   color: var(--marigold);
-  border-color: var(--marigold);
-  text-shadow: 0 0 14px rgb(255 176 0 / 0.75);
+  text-shadow: 0 0 14px rgb(255 176 0 / 0.7);
 }
 
 .awning nav {
   display: flex;
+  gap: 0.25rem;
   margin-left: auto;
-  background: #1b1030;
 }
 
 .awning nav a {
   display: grid;
   place-items: center;
-  min-height: 2.5rem;
-  padding: 0 1rem;
-  color: #fff;
+  min-height: 2.75rem;
+  padding: 0 0.8rem;
+  color: #f7ecd0;
   text-decoration: none;
 }
 
+.awning nav a:hover,
 .awning nav a.active {
-  background: var(--signal);
-  color: #1b1030;
+  text-decoration: underline;
+  text-decoration-color: #f0b93a;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.45em;
+}
+
+.awning nav a.active {
+  color: #f0b93a;
 }
 
 .awning :focus-visible {
   outline-color: #fff;
-  outline-offset: -5px;
+  outline-offset: -4px;
 }
 
 .shift-switch {
   display: flex;
-  background: #1b1030;
 }
 
 .awning-row > .shift-switch:nth-child(2) {
@@ -237,8 +239,8 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
+  width: 2.25rem;
+  height: 2.75rem;
   cursor: pointer;
 }
 
@@ -248,24 +250,22 @@
 }
 
 .shift-switch svg {
-  width: 1.3rem;
+  width: 1.2rem;
   fill: none;
-  stroke: #fff;
-  stroke-width: 2;
+  stroke: #f7ecd0;
+  stroke-width: 1.8;
   stroke-linecap: round;
-}
-
-.shift-switch label:has(:checked) {
-  background: var(--signal);
+  opacity: 0.6;
 }
 
 .shift-switch label:has(:checked) svg {
-  stroke: #1b1030;
+  stroke: #f0b93a;
+  opacity: 1;
 }
 
 .shift-switch label:has(:focus-visible) {
   outline: 3px solid #fff;
-  outline-offset: -5px;
+  outline-offset: -4px;
 }
 
 @media (max-width: 1180px) {
@@ -283,12 +283,8 @@
   .awning-row {
     flex-wrap: wrap;
     justify-content: space-between;
-    gap: 0.4rem;
-    padding: 0.4rem 0.5rem;
-  }
-
-  .signboard {
-    font-size: 1.375rem;
+    gap: 0;
+    padding: 0 0.75rem;
   }
 
   .awning nav {
@@ -299,19 +295,20 @@
 
   .awning nav a {
     flex: 1;
-    padding: 0 0.25rem;
+    min-height: 2.5rem;
+    padding: 0;
   }
 
   /* No side margins on a phone, so the pair sit on top of the pane instead. */
   .sheru {
-    top: 116px;
+    top: 84px;
     bottom: auto;
     left: 6px;
     width: 118px;
   }
 
   .twiggy {
-    top: 124px;
+    top: 92px;
     right: -12px;
     width: 172px;
   }
@@ -320,7 +317,7 @@
     --radius: 100vh;
     left: 65px;
     bottom: auto;
-    top: 150px;
+    top: 118px;
   }
 
   .orb {

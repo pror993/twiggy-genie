@@ -1,19 +1,20 @@
 .stall {
   /* Height taken by the awning above the pane and the counter below it. */
-  --stall-chrome: 184px;
+  --stall-chrome: 138px;
   display: grid;
   grid-template-columns: minmax(0, 660px) 340px;
   justify-content: center;
   align-items: start;
   gap: 28px;
-  padding: 16px 16px 76px;
+  padding: 16px 16px 60px;
 }
 
 .pane {
-  border: 14px solid transparent;
-  border-image: var(--frame) 14 / 14px round;
-  background: var(--pane) padding-box;
-  backdrop-filter: blur(14px);
+  border: 1.5px solid var(--glass-edge);
+  border-radius: 28px;
+  background: var(--glass);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-shadow);
 }
 
 .page {
@@ -55,7 +56,7 @@
   grid-template-columns: minmax(0, 480px) minmax(0, 460px);
   align-items: center;
   gap: 48px;
-  min-height: calc(100dvh - 90px);
+  min-height: calc(100dvh - 62px);
 }
 
 .film-poster {
@@ -191,6 +192,7 @@
   padding: 0.5rem 1rem;
   background: var(--action);
   color: var(--action-ink);
+  border-radius: 20px 20px 6px 20px;
   font-weight: 600;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -255,7 +257,7 @@
   align-items: end;
   gap: 0.6rem;
   padding: 0.9rem;
-  border-top: 3px solid var(--rule);
+  border-top: 1.5px solid var(--rule);
 }
 
 .composer textarea {
@@ -264,8 +266,8 @@
   min-height: 2.75rem;
   max-height: 9rem;
   padding: 0.55rem 0.8rem;
-  border: 2px solid var(--rule);
-  border-radius: 0;
+  border: 1.5px solid var(--rule);
+  border-radius: 14px;
   background: var(--field);
   resize: none;
   field-sizing: content;
@@ -384,15 +386,9 @@
 /* Tiffin */
 
 .tiffin {
-  --steel: linear-gradient(90deg, #8f98a8, #e9edf3 14%, #c3cad5 38%, #f7f9fb 58%, #b4bcc9 84%, #7f8898);
   position: sticky;
   top: 16px;
   margin-top: 172px;
-  color: #1b1030;
-}
-
-[data-shift="night"] .tiffin {
-  --steel: linear-gradient(90deg, #59638f, #b3bcdf 14%, #8b96c2 38%, #ccd3ee 58%, #7e89b6 84%, #4b5480);
 }
 
 .tiffin summary {
@@ -417,8 +413,10 @@
 .tiffin-lid,
 .tier,
 .tiffin-base {
-  border: 3px solid #1b1030;
-  background: var(--steel);
+  border: 1.5px solid var(--glass-edge);
+  background: var(--glass);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-shadow);
 }
 
 .tiffin-lid {
@@ -470,7 +468,7 @@
 
 .tier-warning {
   grid-column: 1 / -1;
-  color: #a00526;
+  color: var(--warn);
   font-weight: 600;
 }
 
@@ -491,8 +489,7 @@
   width: 2.25rem;
   min-height: 2.25rem;
   padding: 0;
-  border-color: #1b1030;
-  background: #fff;
+  border-radius: 50%;
 }
 
 .stepper output {
@@ -509,26 +506,12 @@
   border-radius: 6px 6px 26px 26px;
 }
 
-.tiffin-base .over {
-  color: #a00526;
-}
-
-.tiffin-base .primary {
-  border-color: #1b1030;
-  background: var(--rani);
-  color: #fff;
-  box-shadow: 3px 3px 0 #1b1030;
-}
-
-.tiffin .notice {
-  margin: 3px 7px 0;
-  background: #fff;
-}
-
+.tiffin .notice,
 .tiffin .loading {
+  margin: 3px 7px 0;
   padding: 1rem;
-  background: #fff;
-  color: #1b1030;
+  border-radius: 14px;
+  background: var(--glass-solid);
 }
 
 /* Browse */
@@ -676,17 +659,17 @@
   }
 
   .stall {
-    --stall-chrome: 322px;
+    --stall-chrome: 292px;
   }
 
   /* Longer screens use the space the animals take on the chat screen. */
   .stall:has(.page) {
-    --stall-chrome: 222px;
+    --stall-chrome: 192px;
     padding-top: 12px;
   }
 
   .stall:has(.page):not(:has(.tiffin)) {
-    --stall-chrome: 158px;
+    --stall-chrome: 128px;
     padding-bottom: 8px;
   }
 
