@@ -1,12 +1,12 @@
 .stall {
   /* Height taken by the awning above the pane and the counter below it. */
-  --stall-chrome: 184px;
+  --stall-chrome: 138px;
   display: grid;
   grid-template-columns: minmax(0, 660px) 340px;
   justify-content: center;
   align-items: start;
   gap: 28px;
-  padding: 16px 16px 76px;
+  padding: 16px 16px 60px;
 }
 
 .pane {
@@ -56,7 +56,7 @@
   grid-template-columns: minmax(0, 480px) minmax(0, 460px);
   align-items: center;
   gap: 48px;
-  min-height: calc(100dvh - 90px);
+  min-height: calc(100dvh - 62px);
 }
 
 .film-poster {
@@ -659,17 +659,17 @@
   }
 
   .stall {
-    --stall-chrome: 322px;
+    --stall-chrome: 292px;
   }
 
   /* Longer screens use the space the animals take on the chat screen. */
   .stall:has(.page) {
-    --stall-chrome: 222px;
+    --stall-chrome: 192px;
     padding-top: 12px;
   }
 
   .stall:has(.page):not(:has(.tiffin)) {
-    --stall-chrome: 158px;
+    --stall-chrome: 128px;
     padding-bottom: 8px;
   }
 

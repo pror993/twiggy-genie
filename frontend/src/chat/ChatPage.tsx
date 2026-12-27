@@ -129,14 +129,17 @@ export function ChatPage({ shift }: { shift: Shift }) {
   const content = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
 
+  const started = turns.length > 0;
+
   // Follow new text only while the reader is already at the bottom.
   useEffect(() => {
+    if (!started) return;
     const observer = new ResizeObserver(() => {
       if (pinned.current) log.current?.scrollTo({ top: log.current.scrollHeight });
     });
     observer.observe(content.current!);
     return () => observer.disconnect();
-  }, []);
+  }, [started]);
 
   function sendAndFollow(message: string) {
     pinned.current = true;
