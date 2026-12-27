@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -31,6 +31,12 @@ class Settings(BaseSettings):
     # one backend Postgres connection per client session.
     db_pool_min_size: int = Field(default=1, ge=1)
     db_pool_max_size: int = Field(default=8, ge=1)
+
+    @model_validator(mode="after")
+    def _check_pool_bounds(self) -> Settings:
+        if self.db_pool_max_size < self.db_pool_min_size:
+            raise ValueError("db_pool_max_size must be >= db_pool_min_size")
+        return self
 
     # In-process TTL cache settings (disable in tests or debugging via CACHE_ENABLED=false).
     cache_enabled: bool = True

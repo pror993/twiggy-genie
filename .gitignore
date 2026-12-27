@@ -1,11 +1,13 @@
 .env
-.env.local
+.env.*
+!.env.example
 __pycache__/
 node_modules/
 .venv/
 *.db
 brief.md
 agents.md
+AGENTS.md
 .DS_Store
 .pytest_cache/
 .ruff_cache/

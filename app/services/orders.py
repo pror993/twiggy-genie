@@ -416,7 +416,9 @@ async def place_order(
                 "A saved delivery address is required for delivery orders (or choose takeaway).",
                 http_status=400,
             )
-        if c_fulfillment == "delivery" and user.address != c_address:
+        if c_fulfillment == "delivery" and (
+            user.address != c_address or user.lat != c_lat or user.lng != c_lng
+        ):
             raise CommerceError(
                 "CONFIRMATION_ADDRESS_CHANGED",
                 "Your delivery address changed after preview. Please preview your order again.",
@@ -431,7 +433,7 @@ async def place_order(
             c_fulfillment,
             [(i.dish_id, i.quantity, i.price_inr) for i in items],
         )
-        if meta.id != c_rest_id or live_hash != c_cart_hash or live_total != int(c_total):
+        if meta.id != c_rest_id or live_hash != c_cart_hash:
             raise CommerceError(
                 "CART_CHANGED_AFTER_PREVIEW",
                 "Your cart changed after preview. Please call preview_order again.",
@@ -455,7 +457,7 @@ async def place_order(
             )
 
         hv_confirmed_at = now_db if bool(c_requires_hv) else None
-        prep_final = int(live_prep or c_prep)
+        prep_final = int(live_prep)
 
         async with conn.cursor() as cur:
             # Atomic CTE chain: consume token, create order, snapshot items, emit PLACED,

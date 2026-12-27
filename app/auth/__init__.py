@@ -1,6 +1,6 @@
-"""Auth & eval token module stub (implementation paused pending design review).
+"""Supabase Auth (Option 2 hybrid) + local ES256 JWKS verification package.
 
-TODO/DESIGN NOTE (eval-vs-real-world gap — POST /api/eval/token default address):
+DESIGN NOTE (eval-vs-real-world gap — POST /api/eval/token default address):
 Real human users keep strict address rules: delivery `place_order` is blocked
 without an address, and `eta_minutes` is NULL whenever user coordinates are NULL.
 For `POST /api/eval/token` ONLY: accept optional `address`, `lat`, `lng`; when

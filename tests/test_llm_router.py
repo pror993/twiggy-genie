@@ -388,3 +388,24 @@ def test_openrouter_config_extra_body_headers_and_served_model_pricing() -> None
         assert tel.estimated_cost_usd == pytest.approx(3.50)
 
     asyncio.run(_run_gem())
+
+    # OpenRouter session_id merges into a copy of extra_body without wiping models/provider.
+    captured_kwargs: list[dict] = []
+
+    class _CapturingLLM:
+        def bind_tools(self, _tools):
+            return self
+
+        async def astream(self, _messages, **kwargs):
+            captured_kwargs.append(kwargs)
+            yield AIMessageChunk(content="ok")
+
+    router_sid = LLMRouter([spec], mode="priority", model_factory=lambda _s, _t: _CapturingLLM())
+
+    async def _run_sid() -> None:
+        await router_sid.stream_turn([HumanMessage(content="hi")], [], session_id="thr-123")
+        assert captured_kwargs[0]["extra_body"]["session_id"] == "thr-123"
+        assert captured_kwargs[0]["extra_body"]["models"] == spec.extra_body["models"]
+        assert "session_id" not in spec.extra_body
+
+    asyncio.run(_run_sid())

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar, Token
+from contextvars import ContextVar
 from typing import Annotated
 
 import psycopg
@@ -169,24 +169,14 @@ async def get_bearer_user_for_stream(
     return user, credentials.credentials
 
 
-def set_current_user(user: AuthUser) -> Token[AuthUser | None]:
-    """Bind the authenticated user into the current async context (for /mcp middleware)."""
-    return _current_auth_user.set(user)
-
-
-def reset_current_user(token: Token[AuthUser | None]) -> None:
-    """Restore the previous ContextVar state after an /mcp request completes."""
-    _current_auth_user.reset(token)
-
-
 @contextmanager
 def bind_current_user(user: AuthUser) -> Iterator[AuthUser]:
     """Context manager binding `user` for the duration of an /mcp request."""
-    token = set_current_user(user)
+    token = _current_auth_user.set(user)
     try:
         yield user
     finally:
-        reset_current_user(token)
+        _current_auth_user.reset(token)
 
 
 def get_mcp_current_user() -> AuthUser:

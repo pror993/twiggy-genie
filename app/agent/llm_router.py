@@ -484,6 +484,7 @@ class LLMRouter:
         tools: Sequence[BaseTool],
         *,
         model_override: str | None = None,
+        session_id: str | None = None,
         on_text_delta: Callable[[str], Any] | None = None,
         user_id: Any | None = None,
     ) -> tuple[AIMessageChunk, LLMCallTelemetry]:
@@ -507,7 +508,14 @@ class LLMRouter:
             served_model: str | None = None
 
             try:
-                stream: AsyncIterator[Any] = runnable.astream(list(messages))
+                # Merge OpenRouter session_id into a deep copy of extra_body so langchain-openai's
+                # shallow kwargs merge never wipes models/provider/reasoning.
+                invoke_kwargs: dict[str, Any] = {}
+                if spec.provider == "openrouter" and session_id:
+                    merged_extra = copy.deepcopy(spec.extra_body) if spec.extra_body else {}
+                    merged_extra["session_id"] = session_id[:256]
+                    invoke_kwargs["extra_body"] = merged_extra
+                stream: AsyncIterator[Any] = runnable.astream(list(messages), **invoke_kwargs)
                 async for chunk in stream:
                     # Capture model_name per chunk BEFORE AIMessageChunk.__add__ concatenates it.
                     chunk_model = _extract_served_model(chunk)

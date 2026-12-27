@@ -20,6 +20,22 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 logger = logging.getLogger("twiggy.telemetry")
 
+_GUARDRAIL_ERROR_CODES = frozenset(
+    {
+        "ALLERGEN_VIOLATION",
+        "DIET_VIOLATION",
+        "RESTAURANT_CLOSED",
+        "ADDRESS_REQUIRED",
+        "CART_CHANGED_AFTER_PREVIEW",
+        "CONFIRMATION_ADDRESS_CHANGED",
+        "CONFIRMATION_EXPIRED",
+        "CONFIRMATION_ALREADY_USED",
+        "CONFIRMATION_NOT_FOUND",
+        "HIGH_VALUE_CONFIRMATION_REQUIRED",
+        "ORDER_NOT_CANCELLABLE",
+    }
+)
+
 
 def emit_event(event: str, **fields: Any) -> None:
     """Emit a single-line structured JSON log record for an allowlisted event."""
@@ -237,7 +253,8 @@ class UsageMeter:
                 ts.errors += 1
                 code = error_code or "ERROR"
                 ts.error_codes[code] += 1
-                bucket.guardrails[f"mcp_service:{code}"] += 1
+                if code in _GUARDRAIL_ERROR_CODES:
+                    bucket.guardrails[f"mcp_service:{code}"] += 1
 
         with self._lock:
             _apply(self._global)

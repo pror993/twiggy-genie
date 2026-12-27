@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
@@ -24,7 +25,12 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
 from app.agent.llm_router import LLMCallTelemetry, LLMRouter, extract_text
-from app.agent.prompts import build_system_prompt, wrap_untrusted_catalog_payload
+from app.agent.prompts import (
+    STATIC_SYSTEM_PROMPT,
+    build_live_state_message,
+    compact_old_tool_message,
+    format_tool_payload_for_llm,
+)
 from app.schemas.auth import AuthUser
 from app.schemas.commerce import CartResponse
 from app.services.memory import DishAffinity
@@ -33,6 +39,15 @@ from app.services.telemetry import UsageMeter, emit_event
 logger = logging.getLogger(__name__)
 
 MAX_AGENT_STEPS = 8
+_CONFIRM_CUE_RE = re.compile(
+    r"\b(confirm|place|proceed|go ahead|would you like|shall i|ready)\b|\?",
+    re.IGNORECASE,
+)
+_CURRENCY_RE = re.compile(r"(₹|rs\.?\s*\d|inr\s*\d)", re.IGNORECASE)
+_HV_WARNING_RE = re.compile(
+    r"(2,?000|high[- ]value|exceeds?|warning)",
+    re.IGNORECASE,
+)
 _TERMINAL_CONFIRMATION_ERRORS = frozenset(
     {
         "CONFIRMATION_EXPIRED",
@@ -64,6 +79,7 @@ class GenieState(TypedDict, total=False):
     preview_turn_id: int | None
     preview_presented: bool
     pending_confirmation_id: str | None
+    pending_total_inr: int | None
     pending_high_value: bool
     high_value_notice_turn_id: int | None
     tainted_by_catalog: bool
@@ -181,6 +197,72 @@ def _summarize_tool_result(tool_name: str, parsed: dict[str, Any]) -> str:
     return f"{tool_name} succeeded"
 
 
+def _cleared_confirmation_state() -> dict[str, Any]:
+    return {
+        "pending_confirmation_id": None,
+        "pending_total_inr": None,
+        "preview_turn_id": None,
+        "preview_presented": False,
+        "pending_high_value": False,
+        "high_value_notice_turn_id": None,
+    }
+
+
+def _looks_like_order_preview(
+    text: str,
+    *,
+    expected_total_inr: int | None,
+    requires_high_value: bool,
+) -> bool:
+    """Require real order-summary details (not 1-word filler) before unlocking place_order."""
+    stripped = text.strip()
+    if len(stripped) < 12 or len(stripped.split()) < 3:
+        return False
+
+    has_confirm_or_currency = bool(
+        _CONFIRM_CUE_RE.search(stripped) or _CURRENCY_RE.search(stripped)
+    )
+    if not has_confirm_or_currency:
+        return False
+
+    if expected_total_inr is not None:
+        digits = str(expected_total_inr)
+        formatted = f"{expected_total_inr:,}"
+        total_re = re.compile(rf"(?<!\d)(?:{re.escape(digits)}|{re.escape(formatted)})(?!\d)")
+        if not total_re.search(stripped):
+            return False
+    elif not _CURRENCY_RE.search(stripped):
+        return False
+
+    if requires_high_value and not _HV_WARNING_RE.search(stripped):
+        return False
+    return True
+
+
+def _build_prompt_messages(
+    history: Sequence[BaseMessage],
+    live_state_text: str,
+) -> list[BaseMessage]:
+    """Keep static rules at [0], compact older catalog ToolMessages, inject live state late."""
+    prompt: list[BaseMessage] = [SystemMessage(content=STATIC_SYSTEM_PROMPT)]
+    last_human_idx = max(
+        (i for i, m in enumerate(history) if isinstance(m, HumanMessage)),
+        default=-1,
+    )
+    for i, msg in enumerate(history):
+        if i == last_human_idx:
+            prompt.append(HumanMessage(content=live_state_text))
+        if i < last_human_idx and isinstance(msg, ToolMessage) and msg.status != "error":
+            stub = compact_old_tool_message(msg.name, msg.content)
+            if stub is not None:
+                prompt.append(msg.model_copy(update={"content": stub}))
+                continue
+        prompt.append(msg)
+    if last_human_idx == -1:
+        prompt.append(HumanMessage(content=live_state_text))
+    return prompt
+
+
 def _policy_block_message(
     tool_call_id: str,
     code: str,
@@ -191,7 +273,7 @@ def _policy_block_message(
 ) -> tuple[ToolMessage, dict[str, Any]]:
     payload = {"ok": False, "error_code": code, "message": message, "details": details or {}}
     msg = ToolMessage(
-        content=json.dumps(payload, ensure_ascii=False),
+        content=json.dumps(payload, separators=(",", ":"), ensure_ascii=False),
         tool_call_id=tool_call_id,
         name=tool_name,
         status="error",
@@ -213,8 +295,10 @@ def build_genie_graph(
 
     async def llm_node(state: GenieState, config: RunnableConfig) -> dict[str, Any]:
         rt: TurnRuntime = config["configurable"]["runtime"]
+        thread_id = str(config.get("configurable", {}).get("thread_id", "") or "")
+        turn_id = int(state.get("turn_id", 1))
         is_final_step = int(state.get("steps", 0)) >= MAX_AGENT_STEPS - 1
-        system_text = build_system_prompt(
+        live_state_text = build_live_state_message(
             rt.user,
             rt.cart,
             rt.affinities,
@@ -222,8 +306,7 @@ def build_genie_graph(
             pending_high_value=bool(state.get("pending_high_value", False)),
             tainted_by_catalog=bool(state.get("tainted_by_catalog", False)),
         )
-        prompt_messages: list[BaseMessage] = [SystemMessage(content=system_text)]
-        prompt_messages.extend(state.get("messages", []))
+        prompt_messages = _build_prompt_messages(state.get("messages", []), live_state_text)
 
         async def _emit_delta(text: str) -> None:
             await rt.event_queue.put({"event": "text_delta", "data": {"content": text}})
@@ -234,16 +317,14 @@ def build_genie_graph(
             prompt_messages,
             step_tools,
             model_override=rt.model_override,
+            session_id=thread_id or None,
             on_text_delta=_emit_delta,
             user_id=rt.user.id,
         )
         rt.telemetry_calls.append(telemetry)
 
         raw_tcs = [] if is_final_step else list(getattr(chunk, "tool_calls", None) or [])
-        tool_calls = [
-            {**tc, "id": tc.get("id") or str(uuid4())}
-            for tc in raw_tcs
-        ]
+        tool_calls = [{**tc, "id": tc.get("id") or str(uuid4())} for tc in raw_tcs]
         addl_kwargs = dict(getattr(chunk, "additional_kwargs", None) or {})
         if is_final_step:
             # Prevent _convert_message_to_dict from replaying unanswered tool_calls next turn.
@@ -263,12 +344,19 @@ def build_genie_graph(
             "steps": int(state.get("steps", 0)) + 1,
             "approved_tool_calls": [],
         }
+        pending_hv = bool(state.get("pending_high_value", False))
         if (
             not tool_calls
-            and extract_text(chunk.content).strip()
             and state.get("pending_confirmation_id") is not None
+            and _looks_like_order_preview(
+                extract_text(chunk.content),
+                expected_total_inr=state.get("pending_total_inr"),
+                requires_high_value=pending_hv,
+            )
         ):
             update["preview_presented"] = True
+            if pending_hv and state.get("high_value_notice_turn_id") is None:
+                update["high_value_notice_turn_id"] = turn_id
         return update
 
     async def policy_gate_node(state: GenieState, config: RunnableConfig) -> dict[str, Any]:
@@ -425,11 +513,14 @@ def build_genie_graph(
         rt: TurnRuntime = config["configurable"]["runtime"]
         turn_id = int(state.get("turn_id", 1))
         tainted = bool(state.get("tainted_by_catalog", False))
-        preview_turn_id = state.get("preview_turn_id")
-        preview_presented = bool(state.get("preview_presented", False))
-        pending_conf = state.get("pending_confirmation_id")
-        pending_hv = bool(state.get("pending_high_value", False))
-        hv_notice_turn = state.get("high_value_notice_turn_id")
+        conf_state: dict[str, Any] = {
+            "preview_turn_id": state.get("preview_turn_id"),
+            "preview_presented": bool(state.get("preview_presented", False)),
+            "pending_confirmation_id": state.get("pending_confirmation_id"),
+            "pending_total_inr": state.get("pending_total_inr"),
+            "pending_high_value": bool(state.get("pending_high_value", False)),
+            "high_value_notice_turn_id": state.get("high_value_notice_turn_id"),
+        }
 
         tool_messages: list[ToolMessage] = []
         for tc in state.get("approved_tool_calls", []):
@@ -470,69 +561,62 @@ def build_genie_graph(
 
             # Update server-tracked confirmation state machine.
             if ok and name == "preview_order":
-                pending_conf = parsed.get("confirmation_id")
-                preview_turn_id = turn_id
-                preview_presented = False
-                pending_hv = bool(parsed.get("requires_high_value_confirmation", False))
-                hv_notice_turn = turn_id if pending_hv else None
-            elif not ok and name == "preview_order":
-                pending_conf = None
-                preview_turn_id = None
-                preview_presented = False
-                pending_hv = False
-                hv_notice_turn = None
-            elif ok and name == "add_to_cart":
-                # Any cart mutation invalidates prior preview confirmation.
-                pending_conf = None
-                preview_turn_id = None
-                preview_presented = False
-                pending_hv = False
-                hv_notice_turn = None
-                await rt.event_queue.put(
+                conf_state.update(
                     {
-                        "event": "cart_updated",
-                        "data": {k: v for k, v in parsed.items() if k != "ok"},
+                        "pending_confirmation_id": parsed.get("confirmation_id"),
+                        "pending_total_inr": (
+                            int(parsed["total_inr"])
+                            if isinstance(parsed.get("total_inr"), int | float)
+                            else None
+                        ),
+                        "preview_turn_id": turn_id,
+                        "preview_presented": False,
+                        "pending_high_value": bool(
+                            parsed.get("requires_high_value_confirmation", False)
+                        ),
+                        # Only stamped in llm_node once the assistant actually warns about >₹2,000.
+                        "high_value_notice_turn_id": None,
                     }
                 )
+            elif not ok and name == "preview_order":
+                conf_state.update(_cleared_confirmation_state())
+            elif ok and name == "add_to_cart":
+                # Any cart mutation invalidates prior preview confirmation.
+                conf_state.update(_cleared_confirmation_state())
+                cart_payload = {k: v for k, v in parsed.items() if k != "ok"}
+                try:
+                    rt.cart = CartResponse.model_validate(cart_payload)
+                except Exception:
+                    pass
+                await rt.event_queue.put({"event": "cart_updated", "data": cart_payload})
             elif ok and name == "place_order":
-                pending_conf = None
-                preview_turn_id = None
-                preview_presented = False
-                pending_hv = False
-                hv_notice_turn = None
+                conf_state.update(_cleared_confirmation_state())
+                empty_cart_payload = {
+                    "restaurant": None,
+                    "items": [],
+                    "subtotal_inr": 0,
+                    "total_inr": 0,
+                    "prep_time_minutes": None,
+                    "eta_minutes": None,
+                    "exceeds_budget": False,
+                    "user_budget_inr": rt.user.default_budget,
+                    "requires_high_value_confirmation": False,
+                }
+                rt.cart = CartResponse.model_validate(empty_cart_payload)
                 await rt.event_queue.put(
                     {
                         "event": "order_placed",
                         "data": {k: v for k, v in parsed.items() if k != "ok"},
                     }
                 )
-                await rt.event_queue.put(
-                    {
-                        "event": "cart_updated",
-                        "data": {
-                            "restaurant": None,
-                            "items": [],
-                            "subtotal_inr": 0,
-                            "total_inr": 0,
-                            "prep_time_minutes": None,
-                            "eta_minutes": None,
-                            "exceeds_budget": False,
-                            "user_budget_inr": rt.user.default_budget,
-                            "requires_high_value_confirmation": False,
-                        },
-                    }
-                )
+                await rt.event_queue.put({"event": "cart_updated", "data": empty_cart_payload})
             elif not ok:
                 err_code = str(parsed.get("error_code", "ERROR"))
                 if name == "place_order" and err_code == "HIGH_VALUE_CONFIRMATION_REQUIRED":
-                    pending_hv = True
-                    hv_notice_turn = turn_id
+                    conf_state["pending_high_value"] = True
+                    conf_state["high_value_notice_turn_id"] = None
                 elif name == "place_order" and err_code in _TERMINAL_CONFIRMATION_ERRORS:
-                    pending_conf = None
-                    preview_turn_id = None
-                    preview_presented = False
-                    pending_hv = False
-                    hv_notice_turn = None
+                    conf_state.update(_cleared_confirmation_state())
                 await rt.event_queue.put(
                     {
                         "event": "guardrail_triggered",
@@ -544,7 +628,6 @@ def build_genie_graph(
                     }
                 )
 
-            safe_data = wrap_untrusted_catalog_payload(parsed)
             await rt.event_queue.put(
                 {
                     "event": "tool_result",
@@ -559,7 +642,7 @@ def build_genie_graph(
             )
             tool_messages.append(
                 ToolMessage(
-                    content=json.dumps(safe_data, ensure_ascii=False),
+                    content=format_tool_payload_for_llm(name, parsed),
                     tool_call_id=tc_id,
                     name=name,
                     status="success" if ok else "error",
@@ -569,11 +652,7 @@ def build_genie_graph(
         return {
             "messages": tool_messages,
             "tainted_by_catalog": tainted,
-            "preview_turn_id": preview_turn_id,
-            "preview_presented": preview_presented,
-            "pending_confirmation_id": pending_conf,
-            "pending_high_value": pending_hv,
-            "high_value_notice_turn_id": hv_notice_turn,
+            **conf_state,
             "approved_tool_calls": [],
         }
 
@@ -639,6 +718,8 @@ async def run_genie_turn(
     last_call = runtime.telemetry_calls[-1] if runtime.telemetry_calls else None
     in_tokens = sum(c.input_tokens for c in runtime.telemetry_calls)
     out_tokens = sum(c.output_tokens for c in runtime.telemetry_calls)
+    cached_tokens = sum(c.cached_tokens for c in runtime.telemetry_calls)
+    reasoning_tokens = sum(c.reasoning_tokens for c in runtime.telemetry_calls)
     total_cost = round(sum(c.estimated_cost_usd for c in runtime.telemetry_calls), 8)
     fallback_used = any(c.fallback_used for c in runtime.telemetry_calls)
 
@@ -655,6 +736,8 @@ async def run_genie_turn(
         "latency_ms": total_ms,
         "input_tokens": in_tokens,
         "output_tokens": out_tokens,
+        "cached_tokens": cached_tokens,
+        "reasoning_tokens": reasoning_tokens,
         "estimated_cost_usd": total_cost,
         "actual_cost_usd": actual_cost_usd,
         "fallback_used": fallback_used,
@@ -669,6 +752,8 @@ async def run_genie_turn(
         latency_ms=total_ms,
         input_tokens=in_tokens,
         output_tokens=out_tokens,
+        cached_tokens=cached_tokens,
+        reasoning_tokens=reasoning_tokens,
         estimated_cost_usd=total_cost,
         actual_cost_usd=actual_cost_usd,
         fallback_used=fallback_used,

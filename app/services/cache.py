@@ -71,13 +71,10 @@ class InMemoryTTLCache:
         self._clock = clock
         self._store: OrderedDict[str, tuple[float, Any]] = OrderedDict()
         self._generations: dict[str, int] = {}
-
-    @property
-    def enabled(self) -> bool:
-        return self._enabled
+        self._global_generation = 0
 
     def get_generation(self, key: str) -> int:
-        return self._generations.get(key, 0)
+        return self._global_generation + self._generations.get(key, 0)
 
     def get(self, key: str) -> Any | None:
         if not self._enabled:
@@ -129,6 +126,8 @@ class InMemoryTTLCache:
         self._store.pop(key, None)
 
     def clear(self) -> None:
-        for key in list(self._store.keys()):
-            self._generations[key] = self._generations.get(key, 0) + 1
+        # Incrementing global generation invalidates cold/in-flight misses as well as warm keys,
+        # and lets us drop per-key generation entries so memory stays bounded.
+        self._global_generation += 1
+        self._generations.clear()
         self._store.clear()

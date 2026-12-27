@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import httpx
+import psycopg
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from psycopg_pool import PoolTimeout
 
 from app.agent.graph import ThreadRegistry, build_genie_graph
 from app.agent.llm_router import LLMRouter, load_model_specs
@@ -25,8 +29,11 @@ from app.config import Settings, get_settings
 from app.db import create_pool
 from app.mcp.server import create_mcp_app
 from app.services.cache import InMemoryTTLCache
+from app.services.catalog import load_catalog_snapshot
 from app.services.guardrails import CommerceError
 from app.services.telemetry import RequestTelemetryMiddleware, UsageMeter
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -92,6 +99,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.genie_graph = build_genie_graph(usage_meter=usage_meter)
             app.state.mcp_server = mcp_server
             app.state.mcp_asgi_app = mcp_asgi_app
+            if resolved.cache_enabled and hasattr(pool, "connection"):
+                try:
+                    async def _prewarm() -> None:
+                        async with pool.connection() as conn:
+                            # Skip cleanly for minimal offline test pool stubs.
+                            if not hasattr(conn, "cursor"):
+                                return
+                            await load_catalog_snapshot(
+                                conn,
+                                cache=app.state.cache,
+                                cache_ttl_seconds=resolved.catalog_cache_ttl_seconds,
+                            )
+
+                    await asyncio.wait_for(_prewarm(), timeout=12.0)
+                except (psycopg.Error, PoolTimeout, TimeoutError):
+                    logger.warning(
+                        "Catalog cache pre-warm skipped due to transient DB timeout/error.",
+                        exc_info=False,
+                    )
             async with mcp_server.session_manager.run():
                 yield
         finally:

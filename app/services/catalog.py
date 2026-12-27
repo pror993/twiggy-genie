@@ -105,41 +105,37 @@ def _missing_coords_note(max_eta_minutes: int | None = None) -> str:
     return "Delivery ETA is unavailable without saved delivery coordinates; showing prep time only."
 
 
-async def load_catalog_snapshot(
-    conn: psycopg.AsyncConnection,
+def _validate_numeric_filters(
     *,
-    cache: CacheBackend | None = None,
-    cache_ttl_seconds: float = 600.0,
-) -> CatalogSnapshot:
-    """Load and cache the full sanitized catalog snapshot in 1 SQL round-trip."""
-    if cache is not None:
-        cached = cache.get(CATALOG_SNAPSHOT_KEY)
-        if isinstance(cached, CatalogSnapshot):
-            return cached
-
-    async with conn.cursor() as cur:
-        await cur.execute(
-            """
-            SELECT
-                r.id, r.name, r.city, r.cuisine, r.description,
-                r.lat, r.lng, r.rating, r.open_time, r.close_time,
-                r.is_open, r.price_band,
-                d.id, d.name, d.veg_type, d.jain_friendly,
-                d.spice_level, d.price, d.prep_minutes, d.rating,
-                COALESCE(
-                    array_agg(da.allergen_code ORDER BY da.allergen_code)
-                    FILTER (WHERE da.allergen_code IS NOT NULL),
-                    '{}'
-                ) AS allergens
-            FROM public.restaurants r
-            LEFT JOIN public.dishes d ON d.restaurant_id = r.id
-            LEFT JOIN public.dish_allergens da ON da.dish_id = d.id
-            GROUP BY r.id, d.id
-            ORDER BY r.rating DESC, r.id ASC, d.id ASC
-            """
+    max_price: int | None = None,
+    min_rating: float | None = None,
+    max_eta_minutes: int | None = None,
+    min_spice: int | None = None,
+    max_spice: int | None = None,
+) -> None:
+    if max_price is not None and max_price <= 0:
+        raise CommerceError("INVALID_FILTER", "max_price must be > 0.", http_status=422)
+    if min_rating is not None and not (0.0 <= min_rating <= 5.0):
+        raise CommerceError(
+            "INVALID_FILTER", "min_rating must be between 0 and 5.", http_status=422
         )
-        rows = await cur.fetchall()
+    if max_eta_minutes is not None and max_eta_minutes <= 0:
+        raise CommerceError("INVALID_FILTER", "max_eta_minutes must be > 0.", http_status=422)
+    if min_spice is not None and not (0 <= min_spice <= 5):
+        raise CommerceError("INVALID_FILTER", "min_spice must be between 0 and 5.", http_status=422)
+    if max_spice is not None and not (0 <= max_spice <= 5):
+        raise CommerceError("INVALID_FILTER", "max_spice must be between 0 and 5.", http_status=422)
+    if min_spice is not None and max_spice is not None and min_spice > max_spice:
+        raise CommerceError(
+            "INVALID_FILTER",
+            "min_spice cannot exceed max_spice.",
+            http_status=422,
+        )
 
+
+def _rows_to_catalog(
+    rows: list[tuple[Any, ...]],
+) -> tuple[dict[str, _CachedRestaurant], dict[str, tuple[_CachedDish, ...]]]:
     by_id: dict[str, _CachedRestaurant] = {}
     dishes_tmp: dict[str, list[_CachedDish]] = defaultdict(list)
     for row in rows:
@@ -164,11 +160,51 @@ async def load_catalog_snapshot(
                     allergens=tuple(row[20]),
                 )
             )
+    return by_id, {rid: tuple(items) for rid, items in dishes_tmp.items()}
 
+
+_CATALOG_JOIN_SELECT = """
+    SELECT
+        r.id, r.name, r.city, r.cuisine, r.description,
+        r.lat, r.lng, r.rating, r.open_time, r.close_time,
+        r.is_open, r.price_band,
+        d.id, d.name, d.veg_type, d.jain_friendly,
+        d.spice_level, d.price, d.prep_minutes, d.rating,
+        COALESCE(
+            array_agg(da.allergen_code ORDER BY da.allergen_code)
+            FILTER (WHERE da.allergen_code IS NOT NULL),
+            '{}'
+        ) AS allergens
+    FROM public.restaurants r
+    LEFT JOIN public.dishes d ON d.restaurant_id = r.id
+    LEFT JOIN public.dish_allergens da ON da.dish_id = d.id
+"""
+
+
+async def load_catalog_snapshot(
+    conn: psycopg.AsyncConnection,
+    *,
+    cache: CacheBackend | None = None,
+    cache_ttl_seconds: float = 600.0,
+) -> CatalogSnapshot:
+    """Load and cache the full sanitized catalog snapshot in 1 SQL round-trip."""
+    if cache is not None:
+        cached = cache.get(CATALOG_SNAPSHOT_KEY)
+        if isinstance(cached, CatalogSnapshot):
+            return cached
+
+    async with conn.cursor() as cur:
+        await cur.execute(
+            f"{_CATALOG_JOIN_SELECT} GROUP BY r.id, d.id "
+            "ORDER BY r.rating DESC, r.id ASC, d.id ASC"
+        )
+        rows = await cur.fetchall()
+
+    by_id, dishes_by_rest = _rows_to_catalog(rows)
     snapshot = CatalogSnapshot(
         restaurants=tuple(by_id.values()),
         by_id=MappingProxyType(by_id),
-        dishes_by_rest=MappingProxyType({rid: tuple(items) for rid, items in dishes_tmp.items()}),
+        dishes_by_rest=MappingProxyType(dishes_by_rest),
     )
     if cache is not None:
         cache.set(CATALOG_SNAPSHOT_KEY, snapshot, cache_ttl_seconds)
@@ -290,53 +326,13 @@ async def _fetch_search_data_uncached(
     where_sql = " AND ".join(clauses)
     async with conn.cursor() as cur:
         await cur.execute(
-            f"""
-            SELECT
-                r.id, r.name, r.city, r.cuisine, r.description,
-                r.lat, r.lng, r.rating, r.open_time, r.close_time,
-                r.is_open, r.price_band,
-                d.id, d.name, d.veg_type, d.jain_friendly,
-                d.spice_level, d.price, d.prep_minutes, d.rating,
-                COALESCE(
-                    array_agg(da.allergen_code ORDER BY da.allergen_code)
-                    FILTER (WHERE da.allergen_code IS NOT NULL),
-                    '{{}}'
-                ) AS allergens
-            FROM public.restaurants r
-            LEFT JOIN public.dishes d ON d.restaurant_id = r.id
-            LEFT JOIN public.dish_allergens da ON da.dish_id = d.id
-            WHERE {where_sql}
-            GROUP BY r.id, d.id
-            ORDER BY r.rating DESC, r.id ASC, d.id ASC
-            """,
+            f"{_CATALOG_JOIN_SELECT} WHERE {where_sql} "
+            "GROUP BY r.id, d.id ORDER BY r.rating DESC, r.id ASC, d.id ASC",
             params,
         )
         joined_rows = await cur.fetchall()
 
-    by_id: dict[str, _CachedRestaurant] = {}
-    dishes_by_rest: dict[str, list[_CachedDish]] = defaultdict(list)
-    for row in joined_rows:
-        rid = row[0]
-        if rid not in by_id:
-            by_id[rid] = _CachedRestaurant(
-                meta=build_restaurant_meta(row[:12]),
-                open_time=row[8],
-                close_time=row[9],
-            )
-        if row[12] is not None:
-            dishes_by_rest[rid].append(
-                _CachedDish(
-                    dish_id=row[12],
-                    name=row[13],
-                    veg_type=row[14],
-                    jain_friendly=bool(row[15]),
-                    spice_level=int(row[16]),
-                    price_inr=int(row[17]),
-                    prep_minutes=int(row[18]),
-                    rating=float(row[19]),
-                    allergens=tuple(row[20]),
-                )
-            )
+    by_id, dishes_by_rest = _rows_to_catalog(joined_rows)
     return list(by_id.values()), dishes_by_rest
 
 
@@ -374,12 +370,13 @@ async def search_restaurants(
     except ValueError as exc:
         raise CommerceError("INVALID_FILTER", str(exc), http_status=422) from exc
 
-    if min_spice is not None and max_spice is not None and min_spice > max_spice:
-        raise CommerceError(
-            "INVALID_FILTER",
-            "min_spice cannot exceed max_spice.",
-            http_status=422,
-        )
+    _validate_numeric_filters(
+        max_price=max_price,
+        min_rating=min_rating,
+        max_eta_minutes=max_eta_minutes,
+        min_spice=min_spice,
+        max_spice=max_spice,
+    )
     if limit < 1 or limit > 100:
         raise CommerceError(
             "INVALID_FILTER",
@@ -550,12 +547,11 @@ async def get_menu(
                 f"Invalid veg_type {veg_type!r}. Must be one of: egg, nonveg, veg.",
                 http_status=422,
             )
-    if min_spice is not None and max_spice is not None and min_spice > max_spice:
-        raise CommerceError(
-            "INVALID_FILTER",
-            "min_spice cannot exceed max_spice.",
-            http_status=422,
-        )
+    _validate_numeric_filters(
+        max_price=max_price,
+        min_spice=min_spice,
+        max_spice=max_spice,
+    )
 
     if cache is not None:
         snapshot = await load_catalog_snapshot(
@@ -573,25 +569,7 @@ async def get_menu(
     else:
         async with conn.cursor() as cur:
             await cur.execute(
-                """
-                SELECT
-                    r.id, r.name, r.city, r.cuisine, r.description,
-                    r.lat, r.lng, r.rating, r.open_time, r.close_time,
-                    r.is_open, r.price_band,
-                    d.id, d.name, d.veg_type, d.jain_friendly,
-                    d.spice_level, d.price, d.prep_minutes, d.rating,
-                    COALESCE(
-                        array_agg(da.allergen_code ORDER BY da.allergen_code)
-                        FILTER (WHERE da.allergen_code IS NOT NULL),
-                        '{}'
-                    ) AS allergens
-                FROM public.restaurants r
-                LEFT JOIN public.dishes d ON d.restaurant_id = r.id
-                LEFT JOIN public.dish_allergens da ON da.dish_id = d.id
-                WHERE r.id = %s
-                GROUP BY r.id, d.id
-                ORDER BY d.id ASC
-                """,
+                f"{_CATALOG_JOIN_SELECT} WHERE r.id = %s GROUP BY r.id, d.id ORDER BY d.id ASC",
                 (restaurant_id,),
             )
             rows = await cur.fetchall()
@@ -601,22 +579,9 @@ async def get_menu(
                 f"Restaurant {restaurant_id!r} not found.",
                 http_status=404,
             )
-        meta = build_restaurant_meta(rows[0][:12])
-        dish_items = tuple(
-            _CachedDish(
-                dish_id=row[12],
-                name=row[13],
-                veg_type=row[14],
-                jain_friendly=bool(row[15]),
-                spice_level=int(row[16]),
-                price_inr=int(row[17]),
-                prep_minutes=int(row[18]),
-                rating=float(row[19]),
-                allergens=tuple(row[20]),
-            )
-            for row in rows
-            if row[12] is not None
-        )
+        by_id, dishes_by_rest = _rows_to_catalog(rows)
+        meta = by_id[restaurant_id].meta
+        dish_items = dishes_by_rest.get(restaurant_id, ())
 
     dishes: list[DishSummary] = []
     for dish in dish_items:

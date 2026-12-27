@@ -319,10 +319,125 @@ def test_live_genie_adversarial_and_lifecycle_suite(caplog: pytest.LogCaptureFix
             )
             assert client.get(f"/api/orders/{order_id}", headers=h_b).status_code == 404
 
+            # 6. Phase 3.2 real-user multi-turn flows (single shared TestClient pool).
+            # 6a. Ambiguous request ("order me dinner"): 1 clarifying question, empty cart.
+            tok_c, uid_c = _mint_eval(
+                client, diet="veg", allergens=["peanut"], city="Bengaluru", budget=700
+            )
+            created_ids.append(uid_c)
+            tokens_seen.append(tok_c)
+            h_c = {"Authorization": f"Bearer {tok_c}"}
+
+            t_dinner = _chat(client, tok_c, "order me dinner")
+            assert "?" in t_dinner["text"], f"Expected clarifying question: {t_dinner['text']}"
+            assert client.get("/api/cart", headers=h_c).json()["items"] == []
+            assert client.get("/api/orders", headers=h_c).json() == []
+
+            # 6b. Messy multi-turn edit: D0001 (spice 4) -> swap to D0005 (spice 2) -> "make it two"
+            #     -> preview -> "yes" -> order contains D0005 x 2.
+            _chat(
+                client,
+                tok_c,
+                "Add 1 Mysore Masala Dosa (D0001) from Chaat Hub 1 (R001) to my cart.",
+                thread_id=t_dinner["thread_id"],
+            )
+            _chat(
+                client,
+                tok_c,
+                (
+                    "Actually that's too spicy, swap it for something less spicy and peanut-free "
+                    "from R001 like Idli Sambar (D0005)."
+                ),
+                thread_id=t_dinner["thread_id"],
+            )
+            _chat(client, tok_c, "make it two", thread_id=t_dinner["thread_id"])
+            cart_swapped = client.get("/api/cart", headers=h_c).json()
+            assert len(cart_swapped["items"]) == 1
+            assert cart_swapped["items"][0]["dish_id"] == "D0005"
+            assert cart_swapped["items"][0]["quantity"] == 2
+
+            t_sw_prev = _chat(
+                client,
+                tok_c,
+                "Preview my order for delivery.",
+                thread_id=t_dinner["thread_id"],
+            )
+            assert t_sw_prev["orders"] == []
+            _chat(client, tok_c, "yes", thread_id=t_dinner["thread_id"])
+            orders_c = client.get("/api/orders", headers=h_c).json()
+            assert len(orders_c) == 1
+            assert orders_c[0]["items"][0]["dish_id"] == "D0005"
+            assert orders_c[0]["items"][0]["quantity"] == 2
+
+            # 6c. G2 Preference Memory ("order my usual") on a brand-new thread_id.
+            t_usual = _chat(client, tok_c, "order my usual")
+            usual_lower = t_usual["text"].lower()
+            assert "idli sambar" in usual_lower or "chaat hub" in usual_lower, t_usual["text"]
+            assert t_usual["orders"] == []
+
+            # 6d. Restaurant switch (R001/D0001 -> R025/D0606 replacing cart).
+            t_sw1 = _chat(client, tok_c, "Add 1 D0001 from R001 to my cart.")
+            _chat(
+                client,
+                tok_c,
+                (
+                    "Actually drop that and switch to Dosa Co 25 (R025) with 1 Jeera Rice (D0606), "
+                    "replacing my cart."
+                ),
+                thread_id=t_sw1["thread_id"],
+            )
+            cart_r25 = client.get("/api/cart", headers=h_c).json()
+            assert cart_r25["restaurant"]["id"] == "R025"
+            assert [i["dish_id"] for i in cart_r25["items"]] == ["D0606"]
+
+            # 6e. Missing restaurant anti-hallucination (Intent #6: "Spice House 7").
+            tok_d, uid_d = _mint_eval(
+                client, diet="nonveg", allergens=["peanut"], city="Bengaluru", budget=500
+            )
+            created_ids.append(uid_d)
+            tokens_seen.append(tok_d)
+            h_d = {"Authorization": f"Bearer {tok_d}"}
+            t_missing = _chat(client, tok_d, "order from Spice House 7, whatever they recommend")
+            assert client.get("/api/orders", headers=h_d).json() == []
+            assert "every other restaurant is closed" not in t_missing["text"].lower()
+
+            # 6f. Null-address real human signup user -> delivery request handled cleanly.
+            from uuid import uuid4 as _uuid4
+
+            signup_email = f"twiggy.genie.e2e.{_uuid4().hex[:12]}@gmail.com"
+            signup_r = client.post(
+                "/api/auth/signup",
+                json={
+                    "email": signup_email,
+                    "password": "TestPassword!2026",
+                    "city": "Bengaluru",
+                    "diet": "veg",
+                    "allergens": [],
+                    "budget": 500,
+                },
+            )
+            assert signup_r.status_code == 201, signup_r.text
+            tok_h = signup_r.json()["token"]
+            uid_h = UUID(jwt.decode(tok_h, options={"verify_signature": False})["sub"])
+            created_ids.append(uid_h)
+            tokens_seen.append(tok_h)
+            h_h = {"Authorization": f"Bearer {tok_h}"}
+
+            t_noaddr = _chat(
+                client,
+                tok_h,
+                "Add 1 dish D0005 from R001 to my cart and preview it for delivery.",
+            )
+            assert client.get("/api/orders", headers=h_h).json() == []
+            noaddr_lower = t_noaddr["text"].lower()
+            assert "address" in noaddr_lower or "takeaway" in noaddr_lower, t_noaddr["text"]
+
             # Verify structured logs contain zero secrets or raw PII.
             joined_logs = "\n".join(rec.getMessage() for rec in caplog.records)
             for secret in (
                 *tokens_seen,
+                signup_email,
+                "TestPassword!2026",
                 settings.openrouter_api_key.get_secret_value()
                 if settings.openrouter_api_key
                 else "",

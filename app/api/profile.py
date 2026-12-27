@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials
 
-from app.auth.deps import get_current_user
+from app.auth.deps import _bearer_scheme, _unauthorized, get_current_user
 from app.auth.jwks import JWKSJWTVerifier, JWKSUnavailableError, TokenVerificationError
 from app.schemas.auth import AuthUser, ProfileResponse, ProfileUpdateRequest
 from app.services.allergens import normalize_city
@@ -15,7 +15,6 @@ from app.services.cache import CacheBackend
 from app.services.profiles import patch_profile_atomic
 
 router = APIRouter(prefix="/api", tags=["profile"])
-_bearer_scheme = HTTPBearer(auto_error=False)
 
 
 @router.get("/profile", response_model=ProfileResponse)
@@ -34,11 +33,7 @@ async def patch_profile(
 ) -> ProfileResponse:
     """Update profile atomically on a dedicated IDLE connection; invalidate cache post-commit."""
     if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing bearer token.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise _unauthorized("Missing bearer token.")
 
     verifier: JWKSJWTVerifier = request.app.state.jwt_verifier
     try:
@@ -49,11 +44,7 @@ async def patch_profile(
             detail="Authentication keys temporarily unavailable.",
         ) from exc
     except TokenVerificationError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(exc),
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
+        raise _unauthorized(str(exc)) from exc
 
     fields = payload.model_fields_set
     updates: dict[str, object] = {}
@@ -97,10 +88,6 @@ async def patch_profile(
             detail=str(exc),
         ) from exc
     except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(exc),
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
+        raise _unauthorized(str(exc)) from exc
 
     return ProfileResponse.from_auth_user(updated)

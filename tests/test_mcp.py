@@ -264,6 +264,10 @@ def test_mcp_high_value_confirmation_gate_offline(
             events=[OrderStatusEventResponse(status="PLACED", source="mcp", created_at=now)],
         )
 
+    async def _fake_load_user(_conn, _uid, email=None):  # noqa: ARG001
+        return user
+
+    monkeypatch.setattr(mcp_server_module, "load_auth_user", _fake_load_user)
     monkeypatch.setattr(mcp_server_module.orders_service, "place_order", _fake_place)
     mcp_server, _ = mcp_server_module.create_mcp_app(
         _fake_settings(),
@@ -413,11 +417,19 @@ def test_mcp_exact_tools_schemas_and_structured_errors(
             update={"status": "CANCELLED", "cancelled_at": now, "cancel_reason": reason}
         )
 
+    async def _fake_load_user(_conn, _uid, email=None):  # noqa: ARG001
+        return user
+
+    monkeypatch.setattr(mcp_server_module, "load_auth_user", _fake_load_user)
     monkeypatch.setattr(mcp_server_module.catalog_service, "search_restaurants", _fake_search)
     monkeypatch.setattr(mcp_server_module.catalog_service, "get_menu", _fake_menu)
     monkeypatch.setattr(mcp_server_module.cart_service, "add_to_cart", _fake_add)
     monkeypatch.setattr(mcp_server_module.cart_service, "view_cart", _fake_view)
     monkeypatch.setattr(mcp_server_module.orders_service, "preview_order", _fake_preview)
+    async def _fake_load_user(_conn, _uid, email=None):  # noqa: ARG001
+        return user
+
+    monkeypatch.setattr(mcp_server_module, "load_auth_user", _fake_load_user)
     monkeypatch.setattr(mcp_server_module.orders_service, "place_order", _fake_place)
     monkeypatch.setattr(mcp_server_module.orders_service, "track_order", _fake_track)
     monkeypatch.setattr(mcp_server_module.orders_service, "cancel_order", _fake_cancel)

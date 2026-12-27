@@ -270,6 +270,13 @@ def test_cache_generation_lru_and_max_entries_validation() -> None:
     assert cache.get("q") is None
     assert cache.get("r") == "val-r"
 
+    # clear() bumps global generation so even a cold/unseen read-miss cannot repopulate stale data.
+    cold_gen = cache.get_generation("never-cached")
+    cache.clear()
+    assert cache.get_generation("never-cached") == cold_gen + 1
+    assert cache.set_if_generation("never-cached", "stale", 60.0, cold_gen) is False
+    assert cache.get("never-cached") is None
+
 
 def test_patch_profile_atomic_commits_before_cache_delete_and_merges_locked_row() -> None:
     events: list[str] = []

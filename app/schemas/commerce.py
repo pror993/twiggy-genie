@@ -231,10 +231,3 @@ class SearchRestaurantsQuery(BaseModel):
         if value is None:
             return None
         return normalize_diet(value) if isinstance(value, str) else value
-
-
-class ErrorDetailResponse(BaseModel):
-    code: str
-    message: str
-    details: dict[str, Any] = Field(default_factory=dict)
-    safe_alternatives: list[SafeAlternative] = Field(default_factory=list)

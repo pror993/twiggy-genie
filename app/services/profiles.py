@@ -108,61 +108,6 @@ async def create_profile(
     )
 
 
-async def update_profile(
-    conn: psycopg.AsyncConnection,
-    *,
-    user_id: UUID,
-    city: str,
-    address: str | None,
-    lat: float | None,
-    lng: float | None,
-    diet: str,
-    default_budget: int,
-    allergens: Sequence[str] | None,
-    email: str | None = None,
-    cache: CacheBackend | None = None,
-) -> AuthUser:
-    """Update user_profiles (and replace user_allergens when provided) atomically.
-
-    Invalidates the profile cache strictly AFTER the transaction commits.
-    """
-    async with conn.transaction(), conn.cursor() as cur:
-        await cur.execute(
-            """
-            UPDATE public.user_profiles
-            SET city = %s,
-                address = %s,
-                lat = %s,
-                lng = %s,
-                diet = %s,
-                default_budget = %s
-            WHERE id = %s
-            """,
-            (city, address, lat, lng, diet, default_budget, user_id),
-        )
-        if cur.rowcount != 1:
-            raise LookupError("User profile not found.")
-        if allergens is not None:
-            await cur.execute(
-                "DELETE FROM public.user_allergens WHERE user_id = %s",
-                (user_id,),
-            )
-            if allergens:
-                await cur.executemany(
-                    """
-                    INSERT INTO public.user_allergens (user_id, allergen_code)
-                    VALUES (%s, %s)
-                    """,
-                    [(user_id, code) for code in allergens],
-                )
-    if cache is not None:
-        cache.delete(profile_cache_key(user_id))
-    loaded = await load_auth_user(conn, user_id, email=email)
-    if loaded is None:
-        raise LookupError("User profile not found after update.")
-    return loaded
-
-
 async def patch_profile_atomic(
     conn: psycopg.AsyncConnection,
     *,

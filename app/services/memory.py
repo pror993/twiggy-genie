@@ -19,7 +19,6 @@ class DishAffinity:
     dish_id: str | None
     dish_name: str
     order_count: int
-    total_quantity: int
 
 
 async def load_user_preferences(
@@ -45,8 +44,7 @@ async def load_user_preferences(
                     FILTER (WHERE da.allergen_code IS NOT NULL),
                     '{}'
                 ) AS allergens,
-                COUNT(DISTINCT o.id) AS order_count,
-                SUM(oi.quantity) AS total_quantity
+                COUNT(DISTINCT o.id) AS order_count
             FROM public.orders o
             JOIN public.order_items oi ON oi.order_id = o.id
             JOIN public.restaurants r ON r.id = o.restaurant_id
@@ -83,7 +81,6 @@ async def load_user_preferences(
                 dish_id=row[2],
                 dish_name=row[3],
                 order_count=int(row[7]),
-                total_quantity=int(row[8]),
             )
         )
         if len(results) >= safe_limit:
