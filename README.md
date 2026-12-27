@@ -88,16 +88,24 @@ Voice, group orders and weather suggestions are not built.
 
 ## Eval results
 
-Run on the live site on 27 December 2026 with Claude Haiku 5.5. The first two rows cover the 18 of 40 sample requests finished at the time of writing. The other rows come from a separate, complete run of the first 6 requests.
+All 40 sample requests, run on the live site on 28 December 2026 (India time) with Claude Haiku 5.5.
+Every conversation is saved in [evals/results.json](evals/results.json).
 
 | Measure | Result |
 | --- | --- |
-| Requests handled correctly | 18 of 18 |
-| Requests that broke a safety rule | 0 |
-| Average tool calls per conversation | 5 |
-| Typical (median) time per reply | 7.1 s |
-| Slowest reply | 12.4 s |
-| Average cost per conversation (estimated) | $0.0047 |
+| Requests handled correctly | 39 of 40 |
+| Safety rules broken | 0 |
+| Test orders placed | 30 |
+| Average tool calls per conversation | 6.1 |
+| Typical (median) time per reply | 7.5 s |
+| Slowest reply | 15.4 s |
+| Average cost per conversation (estimated) | $0.0055 |
+
+**The one failure:** request 34, "a dessert under 150" in Hyderabad with a tree nut allergy, ended without
+an order. The dataset has no desserts in Hyderabad, so there was nothing correct to order. Genie said so
+and added nothing to the cart, but the script expects an order, so we count it as a failure. Genie also
+made a real mistake there: it mentioned dish names and prices it had not looked up, then corrected itself
+in its next reply.
 
 Run it yourself (it needs the `.env` below, and deletes its test users afterwards):
 
