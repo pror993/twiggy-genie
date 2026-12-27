@@ -119,10 +119,24 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class RefreshRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: str = Field(min_length=1, max_length=1024)
+
+
+class RefreshResponse(BaseModel):
+    """New session tokens; the submitted refresh token must not be reused."""
+
+    token: str
+    refresh_token: str
+
+
 class AuthResponse(BaseModel):
     """Response for signup and login endpoints."""
 
     token: str | None
+    refresh_token: str | None
     user: ProfileResponse
     email_confirmation_required: bool = False
 

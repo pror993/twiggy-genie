@@ -299,6 +299,23 @@ async def _tools_node(state: GenieState, config: RunnableConfig) -> dict[str, An
     }
 
 
+async def load_transcript(graph: CompiledStateGraph, thread_id: str) -> list[dict[str, str]]:
+    """Return the visible conversation: user messages and one assistant reply per turn."""
+    snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+    transcript: list[dict[str, str]] = []
+    for message in snapshot.values.get("messages", []):
+        text = extract_text(message.content)
+        if isinstance(message, HumanMessage):
+            transcript.append({"role": "user", "content": text})
+        elif isinstance(message, AIMessage) and text:
+            # A turn that uses tools can hold several assistant messages; merge them.
+            if transcript[-1]["role"] == "assistant":
+                transcript[-1]["content"] += f"\n\n{text}"
+            else:
+                transcript.append({"role": "assistant", "content": text})
+    return transcript
+
+
 def build_genie_graph(
     checkpointer: InMemorySaver | None = None,
     *,

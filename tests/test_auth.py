@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import secrets
 import threading
@@ -341,7 +342,9 @@ def test_signup_validation_and_rollback_offline(monkeypatch: pytest.MonkeyPatch)
         return []
 
     async def _fake_signup(_email: str, _password: str) -> SupabaseSession:
-        return SupabaseSession(user_id=uuid4(), email=_email, access_token="tok")
+        return SupabaseSession(
+            user_id=uuid4(), email=_email, access_token="tok", refresh_token="ref"
+        )
 
     async def _fake_delete(user_id: UUID | str) -> None:
         deleted.append(UUID(str(user_id)))
@@ -394,6 +397,34 @@ def test_malformed_jwt_rejected_401_offline(monkeypatch: pytest.MonkeyPatch) -> 
             assert resp.headers.get("www-authenticate") == "Bearer"
 
 
+def test_refresh_returns_rotated_tokens_and_401_for_a_dead_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _gotrue(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["grant_type"] == "refresh_token"
+        if json.loads(request.content) != {"refresh_token": "old"}:
+            return httpx.Response(400, json={"msg": "Invalid Refresh Token"})
+        return httpx.Response(
+            200,
+            json={"access_token": "new-jwt", "refresh_token": "new", "user": {"id": str(uuid4())}},
+        )
+
+    monkeypatch.setattr(main_module, "create_pool", lambda _settings: DummyPool())
+    app = create_app(settings=fake_settings())
+    with TestClient(app) as client:
+        app.state.supabase_auth = SupabaseAuthClient(
+            httpx.AsyncClient(transport=httpx.MockTransport(_gotrue)),
+            "https://example.supabase.co",
+            "pub",
+            "sec",
+        )
+        ok = client.post("/api/auth/refresh", json={"refresh_token": "old"})
+        assert ok.status_code == 200
+        assert ok.json() == {"token": "new-jwt", "refresh_token": "new"}
+        dead = client.post("/api/auth/refresh", json={"refresh_token": "used"})
+        assert dead.status_code == 401
+
+
 @pytest.mark.parametrize("violation", [UniqueViolation, ForeignKeyViolation])
 def test_signup_for_existing_account_conflicts_without_deleting_it(
     monkeypatch: pytest.MonkeyPatch,
@@ -402,7 +433,9 @@ def test_signup_for_existing_account_conflicts_without_deleting_it(
     deleted: list[UUID] = []
 
     async def _signup(email: str, _password: str) -> SupabaseSession:
-        return SupabaseSession(user_id=uuid4(), email=email, access_token="tok")
+        return SupabaseSession(
+            user_id=uuid4(), email=email, access_token="tok", refresh_token="ref"
+        )
 
     async def _delete(user_id: UUID) -> None:
         deleted.append(user_id)
@@ -715,6 +748,14 @@ def test_live_login_and_wrong_password() -> None:
             assert data["user"]["address"] is None
             assert data["user"]["lat"] is None
             assert data["user"]["lng"] is None
+
+            r_new = client.post("/api/auth/refresh", json={"refresh_token": data["refresh_token"]})
+            assert r_new.status_code == 200, r_new.text
+            assert r_new.json()["refresh_token"] != data["refresh_token"]
+            headers = {"Authorization": f"Bearer {r_new.json()['token']}"}
+            assert client.get("/api/profile", headers=headers).json()["id"] == str(uid)
+            r_bad = client.post("/api/auth/refresh", json={"refresh_token": "not-a-token"})
+            assert r_bad.status_code == 401
         finally:
             _delete_users(app, created_ids)
             _assert_cascaded(db_url, created_ids)

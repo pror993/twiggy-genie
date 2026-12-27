@@ -34,11 +34,12 @@ class SupabaseAuthError(Exception):
 
 @dataclass(frozen=True)
 class SupabaseSession:
-    """User ID and optional access_token returned from Supabase Auth."""
+    """User ID and session tokens; signup returns no tokens until the email is confirmed."""
 
     user_id: UUID
     email: str | None
     access_token: str | None
+    refresh_token: str | None
 
 
 def _extract_error_message(response: httpx.Response) -> str:
@@ -115,24 +116,32 @@ class SupabaseAuthClient:
             user_id=user_id,
             email=user_obj.get("email"),
             access_token=token if isinstance(token, str) else None,
+            refresh_token=data.get("refresh_token"),
         )
 
-    async def login(self, email: str, password: str) -> SupabaseSession:
-        """Authenticate an existing user via password grant (`apikey` header only)."""
+    async def _token_grant(self, grant_type: str, body: dict[str, str]) -> SupabaseSession:
         resp = await self._request(
             "POST",
             "/auth/v1/token",
-            params={"grant_type": "password"},
+            params={"grant_type": grant_type},
             headers=self._public_headers(),
-            json={"email": email, "password": password},
+            json=body,
         )
         data = resp.json()
-        user_obj = data["user"]
         return SupabaseSession(
-            user_id=UUID(user_obj["id"]),
-            email=user_obj.get("email"),
+            user_id=UUID(data["user"]["id"]),
+            email=data["user"].get("email"),
             access_token=data["access_token"],
+            refresh_token=data["refresh_token"],
         )
+
+    async def login(self, email: str, password: str) -> SupabaseSession:
+        """Authenticate an existing user via password grant."""
+        return await self._token_grant("password", {"email": email, "password": password})
+
+    async def refresh(self, refresh_token: str) -> SupabaseSession:
+        """Exchange a refresh token for a new session; Supabase rotates the refresh token."""
+        return await self._token_grant("refresh_token", {"refresh_token": refresh_token})
 
     async def admin_create_confirmed_user(
         self,

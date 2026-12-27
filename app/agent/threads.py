@@ -70,20 +70,24 @@ class ThreadRegistry:
         self._entries[thread_id] = (owner, self._clock())
         self._entries.move_to_end(thread_id)
 
+    def verify(self, user_id: UUID, thread_id: str) -> None:
+        """Raise ThreadAccessError unless this is a live thread owned by the user."""
+        if thread_id not in self._entries:
+            raise ThreadAccessError
+        if self._is_expired(thread_id, self._clock()):
+            self._evict(thread_id)
+            raise ThreadAccessError
+        if self._entries[thread_id][0] != user_id:
+            raise ThreadAccessError
+
     def claim_or_verify(self, user_id: UUID, thread_id: str | None) -> str:
         """Issue a fresh server UUID or verify an existing server-issued thread's owner."""
-        now = self._clock()
         clean_id = (thread_id or "").strip()
-        if not clean_id:
-            self._prune(now)
+        if clean_id:
+            self.verify(user_id, clean_id)
+        else:
+            self._prune(self._clock())
             clean_id = str(uuid4())
-        elif clean_id not in self._entries:
-            raise ThreadAccessError
-        elif self._is_expired(clean_id, now):
-            self._evict(clean_id)
-            raise ThreadAccessError
-        elif self._entries[clean_id][0] != user_id:
-            raise ThreadAccessError
         self._touch(clean_id, user_id)
         return clean_id
 

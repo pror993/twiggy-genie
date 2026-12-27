@@ -6,12 +6,12 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import suppress
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from app.agent.graph import TurnRuntime, run_genie_turn
+from app.agent.graph import TurnRuntime, load_transcript, run_genie_turn
 from app.agent.llm_router import LLMRouter, NoAvailableModelError
 from app.agent.mcp_tools import open_inprocess_mcp_tools, resolve_internal_mcp_url
 from app.agent.threads import ThreadAccessError, ThreadBusyError, ThreadRegistry
@@ -33,6 +33,16 @@ class ChatRequest(BaseModel):
     model_override: str | None = Field(default=None, max_length=128)
 
 
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class ChatHistoryResponse(BaseModel):
+    thread_id: str
+    messages: list[ChatMessage]
+
+
 async def _chat_turn(
     request: Request,
     payload: ChatRequest,
@@ -50,6 +60,22 @@ async def _chat_turn(
         yield thread_id
     finally:
         registry.release_turn(thread_id)
+
+
+@router.get("/chat/{thread_id}")
+async def read_chat_history(
+    request: Request,
+    thread_id: str,
+    user: CurrentUser,
+) -> ChatHistoryResponse:
+    """Return a thread's visible messages; 404 once the in-memory thread has expired."""
+    registry: ThreadRegistry = request.app.state.thread_registry
+    try:
+        registry.verify(user.id, thread_id)
+    except ThreadAccessError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    messages = await load_transcript(request.app.state.genie_graph, thread_id)
+    return ChatHistoryResponse(thread_id=thread_id, messages=messages)
 
 
 @router.post("/chat")

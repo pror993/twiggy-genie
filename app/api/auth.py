@@ -19,6 +19,8 @@ from app.schemas.auth import (
     EvalTokenResponse,
     LoginRequest,
     ProfileResponse,
+    RefreshRequest,
+    RefreshResponse,
     SignupRequest,
 )
 from app.services.allergens import normalize_and_validate_allergens, normalize_city
@@ -47,7 +49,7 @@ async def _safe_delete_auth_user(auth_client: SupabaseAuthClient, user_id: UUID)
 def _raise_upstream_auth_error(
     exc: SupabaseAuthError,
     *,
-    mode: Literal["signup", "login", "eval"],
+    mode: Literal["signup", "login", "refresh", "eval"],
 ) -> NoReturn:
     """Translate GoTrue errors while preserving 429 + Retry-After and 503/504."""
     headers = {"Retry-After": exc.retry_after} if exc.retry_after else None
@@ -77,7 +79,7 @@ def _raise_upstream_auth_error(
             code = status.HTTP_502_BAD_GATEWAY
         raise HTTPException(status_code=code, detail=exc.message) from exc
 
-    if mode == "login":
+    if mode in ("login", "refresh"):
         code = (
             status.HTTP_401_UNAUTHORIZED
             if exc.status_code in (400, 401)
@@ -158,6 +160,7 @@ async def signup(
 
     return AuthResponse(
         token=session.access_token,
+        refresh_token=session.refresh_token,
         user=ProfileResponse.from_auth_user(user),
         email_confirmation_required=session.access_token is None,
     )
@@ -184,9 +187,23 @@ async def login(
         )
     return AuthResponse(
         token=session.access_token,
+        refresh_token=session.refresh_token,
         user=ProfileResponse.from_auth_user(user),
         email_confirmation_required=False,
     )
+
+
+@router.post("/auth/refresh")
+async def refresh(
+    payload: RefreshRequest,
+    auth_client: Annotated[SupabaseAuthClient, Depends(_get_auth_client)],
+) -> RefreshResponse:
+    """Exchange a refresh token for a new access token and refresh token."""
+    try:
+        session = await auth_client.refresh(payload.refresh_token)
+    except SupabaseAuthError as exc:
+        _raise_upstream_auth_error(exc, mode="refresh")
+    return RefreshResponse(token=session.access_token, refresh_token=session.refresh_token)
 
 
 @router.post("/eval/token")

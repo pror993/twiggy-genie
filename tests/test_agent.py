@@ -434,6 +434,12 @@ def test_chat_sse_inprocess_mcp_framing_and_thread_isolation(
         )
         assert r_cross.status_code == 404
 
+        assert client.get(f"/api/chat/{thread_id}").status_code == 401
+        r_cross_history = client.get(
+            f"/api/chat/{thread_id}", headers={"Authorization": "Bearer tok-b"}
+        )
+        assert r_cross_history.status_code == 404
+
         # User A Turn 2 confirms -> order_placed emitted via real in-process /mcp.
         active_user[0] = user_a
         r2 = client.post(
@@ -444,6 +450,17 @@ def test_chat_sse_inprocess_mcp_framing_and_thread_isolation(
         assert r2.status_code == 200
         evs2 = parse_sse(r2.text)
         assert any(name == "order_placed" and d["order_id"] == "ord-sse" for name, d in evs2)
+
+        history = client.get(f"/api/chat/{thread_id}", headers={"Authorization": "Bearer tok-a"})
+        assert history.json() == {
+            "thread_id": thread_id,
+            "messages": [
+                {"role": "user", "content": "add D0001 and preview"},
+                {"role": "assistant", "content": "Added D0001. Confirm ₹200?"},
+                {"role": "user", "content": "yes"},
+                {"role": "assistant", "content": "Order placed!"},
+            ],
+        }
 
 
 def test_order_stream_sse_progress_and_terminal_close(monkeypatch: pytest.MonkeyPatch) -> None:
