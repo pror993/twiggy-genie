@@ -45,7 +45,7 @@ export function AuthPage({ shift }: { shift: Shift }) {
         <p>{POSTER[shift].line}</p>
       </div>
       <form
-        className={signingUp ? "pane sheet paired" : "pane sheet"}
+        className={signingUp ? "pane paper sheet paired" : "pane paper sheet"}
         onSubmit={(event) => {
           event.preventDefault();
           enter.mutate();

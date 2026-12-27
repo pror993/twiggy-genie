@@ -56,7 +56,7 @@ export function ProfilePage() {
 
   return (
     <main className="stall">
-      <Page wide>
+      <Page paper>
         <h1>Your profile</h1>
         <p>Genie never adds a dish that breaks your diet or contains your allergens.</p>
         {error && <Notice action={<button onClick={() => void refetch()}>Try again</button>}>{error.message}</Notice>}

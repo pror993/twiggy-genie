@@ -7,7 +7,7 @@ const scrollPositions = new Map<string, number>();
  * A framed screen that scrolls inside its own frame, so the stall around it stays still.
  * The browser only restores window scrolling, so going back restores the position here.
  */
-export function Page({ children, wide = false }: { children: ReactNode; wide?: boolean }) {
+export function Page({ children, paper = false }: { children: ReactNode; paper?: boolean }) {
   const { key } = useLocation();
   const page = useRef<HTMLElement>(null);
 
@@ -22,7 +22,7 @@ export function Page({ children, wide = false }: { children: ReactNode; wide?: b
     <section
       ref={page}
       tabIndex={-1}
-      className={wide ? "pane page wide" : "pane page"}
+      className={paper ? "pane page paper" : "pane page"}
       onScroll={(event) => scrollPositions.set(key, event.currentTarget.scrollTop)}
     >
       {children}
