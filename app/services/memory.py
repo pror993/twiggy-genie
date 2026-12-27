@@ -65,14 +65,14 @@ async def load_user_preferences(
 
     results: list[DishAffinity] = []
     for row in rows:
-        is_safe, _reasons, _off = evaluate_dish_safety(
+        safety = evaluate_dish_safety(
             veg_type=row[4],
             jain_friendly=bool(row[5]),
             dish_allergens=list(row[6]),
             user_diet=user.diet,
             user_allergens=user.allergens,
         )
-        if not is_safe:
+        if not safety.is_safe:
             continue
         results.append(
             DishAffinity(

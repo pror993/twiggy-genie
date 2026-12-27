@@ -1,6 +1,6 @@
 """Structured JSON telemetry logging and in-memory usage/credit metering.
 
-Security rule: every event uses an explicit allowlist of non-sensitive fields.
+Security rule: callers of `emit_event` pass only non-sensitive fields.
 Never log Authorization headers, API keys, passwords, emails, addresses,
 coordinates, raw user messages, raw tool arguments, or raw tool outputs.
 """
@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -38,9 +37,13 @@ _GUARDRAIL_ERROR_CODES = frozenset(
 
 
 def emit_event(event: str, **fields: Any) -> None:
-    """Emit a single-line structured JSON log record for an allowlisted event."""
+    """Emit a single-line structured JSON log record ."""
     payload = {"event": event, **fields}
     logger.info(json.dumps(payload, separators=(",", ":"), sort_keys=True))
+
+
+def _round_cost(cost_usd: float | None) -> float | None:
+    return round(cost_usd, 8) if cost_usd is not None else None
 
 
 @dataclass
@@ -61,7 +64,7 @@ class _ToolStats:
 
 
 @dataclass
-class _ModelStats:
+class _LLMStats:
     calls: int = 0
     errors: int = 0
     fallbacks: int = 0
@@ -73,52 +76,52 @@ class _ModelStats:
     actual_cost_usd: float | None = None
     total_latency_ms: float = 0.0
 
+    def add(self, other: _LLMStats) -> None:
+        self.calls += other.calls
+        self.errors += other.errors
+        self.fallbacks += other.fallbacks
+        self.input_tokens += other.input_tokens
+        self.output_tokens += other.output_tokens
+        self.cached_tokens += other.cached_tokens
+        self.reasoning_tokens += other.reasoning_tokens
+        self.estimated_cost_usd += other.estimated_cost_usd
+        if other.actual_cost_usd is not None:
+            self.actual_cost_usd = (self.actual_cost_usd or 0.0) + other.actual_cost_usd
+        self.total_latency_ms += other.total_latency_ms
+
+    def usage_dict(self) -> dict[str, Any]:
+        return {
+            "fallbacks": self.fallbacks,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cached_tokens": self.cached_tokens,
+            "reasoning_tokens": self.reasoning_tokens,
+            "estimated_cost_usd": round(self.estimated_cost_usd, 8),
+            "actual_cost_usd": _round_cost(self.actual_cost_usd),
+        }
+
     def to_dict(self) -> dict[str, Any]:
         avg_ms = round(self.total_latency_ms / self.calls, 1) if self.calls else 0.0
         return {
             "calls": self.calls,
             "errors": self.errors,
-            "fallbacks": self.fallbacks,
-            "input_tokens": self.input_tokens,
-            "output_tokens": self.output_tokens,
-            "cached_tokens": self.cached_tokens,
-            "reasoning_tokens": self.reasoning_tokens,
-            "estimated_cost_usd": round(self.estimated_cost_usd, 8),
-            "actual_cost_usd": (
-                round(self.actual_cost_usd, 8) if self.actual_cost_usd is not None else None
-            ),
+            **self.usage_dict(),
             "avg_latency_ms": avg_ms,
         }
 
 
 @dataclass
-class _ScopeBucket:
-    llm_calls: int = 0
-    llm_errors: int = 0
-    fallbacks: int = 0
-    input_tokens: int = 0
-    output_tokens: int = 0
-    cached_tokens: int = 0
-    reasoning_tokens: int = 0
-    estimated_cost_usd: float = 0.0
-    actual_cost_usd: float | None = None
-    by_model: dict[str, _ModelStats] = field(default_factory=lambda: defaultdict(_ModelStats))
+class _UserUsage:
+    llm: _LLMStats = field(default_factory=_LLMStats)
+    by_model: dict[str, _LLMStats] = field(default_factory=lambda: defaultdict(_LLMStats))
     by_tool: dict[str, _ToolStats] = field(default_factory=lambda: defaultdict(_ToolStats))
     guardrails: dict[str, int] = field(default_factory=lambda: defaultdict(int))
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "llm_calls": self.llm_calls,
-            "llm_errors": self.llm_errors,
-            "fallbacks": self.fallbacks,
-            "input_tokens": self.input_tokens,
-            "output_tokens": self.output_tokens,
-            "cached_tokens": self.cached_tokens,
-            "reasoning_tokens": self.reasoning_tokens,
-            "estimated_cost_usd": round(self.estimated_cost_usd, 8),
-            "actual_cost_usd": (
-                round(self.actual_cost_usd, 8) if self.actual_cost_usd is not None else None
-            ),
+            "llm_calls": self.llm.calls,
+            "llm_errors": self.llm.errors,
+            **self.llm.usage_dict(),
             "by_model": {k: v.to_dict() for k, v in sorted(self.by_model.items())},
             "by_tool": {k: v.to_dict() for k, v in sorted(self.by_tool.items())},
             "guardrails": dict(sorted(self.guardrails.items())),
@@ -126,40 +129,13 @@ class _ScopeBucket:
 
 
 class UsageMeter:
-    """Thread-safe in-memory meter for HTTP, LLM, MCP tool, and guardrail telemetry."""
+    """In-memory per-user meter for LLM, MCP tool, and guardrail usage.
+
+    Only touched from the event loop and never awaits mid-update, so it needs no lock.
+    """
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._http_total = 0
-        self._http_by_status: dict[str, int] = defaultdict(int)
-        self._http_by_route: dict[str, int] = defaultdict(int)
-        self._http_latency_ms = 0.0
-        self._global = _ScopeBucket()
-        self._by_user: dict[str, _ScopeBucket] = defaultdict(_ScopeBucket)
-
-    def record_http(
-        self,
-        *,
-        method: str,
-        route: str,
-        status_code: int,
-        latency_ms: float,
-        is_stream: bool = False,
-    ) -> None:
-        rounded_ms = round(latency_ms, 1)
-        with self._lock:
-            self._http_total += 1
-            self._http_by_status[str(status_code)] += 1
-            self._http_by_route[f"{method} {route}"] += 1
-            self._http_latency_ms += rounded_ms
-        emit_event(
-            "http_request",
-            method=method,
-            route=route,
-            status_code=status_code,
-            latency_ms=rounded_ms,
-            is_stream=is_stream,
-        )
+        self._by_user: dict[UUID, _UserUsage] = defaultdict(_UserUsage)
 
     def record_llm_call(
         self,
@@ -177,50 +153,29 @@ class UsageMeter:
         fallback_used: bool = False,
         outcome: str = "ok",
         error_type: str | None = None,
-        user_id: UUID | str | None = None,
+        user_id: UUID | None = None,
     ) -> None:
         rounded_ms = round(latency_ms, 1)
-        model_key = model or model_alias or "unknown"
-        is_error = outcome != "ok"
-
-        def _apply(bucket: _ScopeBucket) -> None:
-            bucket.llm_calls += 1
-            if is_error:
-                bucket.llm_errors += 1
-            if fallback_used:
-                bucket.fallbacks += 1
-            bucket.input_tokens += input_tokens
-            bucket.output_tokens += output_tokens
-            bucket.cached_tokens += cached_tokens
-            bucket.reasoning_tokens += reasoning_tokens
-            bucket.estimated_cost_usd += estimated_cost_usd
-            if actual_cost_usd is not None:
-                bucket.actual_cost_usd = (bucket.actual_cost_usd or 0.0) + actual_cost_usd
-
-            ms = bucket.by_model[model_key]
-            ms.calls += 1
-            if is_error:
-                ms.errors += 1
-            if fallback_used:
-                ms.fallbacks += 1
-            ms.input_tokens += input_tokens
-            ms.output_tokens += output_tokens
-            ms.cached_tokens += cached_tokens
-            ms.reasoning_tokens += reasoning_tokens
-            ms.estimated_cost_usd += estimated_cost_usd
-            if actual_cost_usd is not None:
-                ms.actual_cost_usd = (ms.actual_cost_usd or 0.0) + actual_cost_usd
-            ms.total_latency_ms += rounded_ms
-
-        with self._lock:
-            _apply(self._global)
-            if user_id is not None:
-                _apply(self._by_user[str(user_id)])
-
+        if user_id is not None:
+            call = _LLMStats(
+                calls=1,
+                errors=int(outcome != "ok"),
+                fallbacks=int(fallback_used),
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cached_tokens=cached_tokens,
+                reasoning_tokens=reasoning_tokens,
+                estimated_cost_usd=estimated_cost_usd,
+                actual_cost_usd=actual_cost_usd,
+                total_latency_ms=rounded_ms,
+            )
+            usage = self._by_user[user_id]
+            usage.llm.add(call)
+            usage.by_model[model].add(call)
         emit_event(
             "llm_call",
             provider=provider,
-            model=model_key,
+            model=model,
             model_alias=model_alias,
             outcome=outcome,
             error_type=error_type,
@@ -230,7 +185,7 @@ class UsageMeter:
             cached_tokens=cached_tokens,
             reasoning_tokens=reasoning_tokens,
             estimated_cost_usd=round(estimated_cost_usd, 8),
-            actual_cost_usd=round(actual_cost_usd, 8) if actual_cost_usd is not None else None,
+            actual_cost_usd=_round_cost(actual_cost_usd),
             fallback_used=fallback_used,
         )
 
@@ -238,74 +193,35 @@ class UsageMeter:
         self,
         *,
         tool: str,
-        ok: bool,
         latency_ms: float,
+        user_id: UUID,
         error_code: str | None = None,
-        user_id: UUID | str | None = None,
     ) -> None:
+        """Record one tool call; a missing error_code means it succeeded."""
         rounded_ms = round(latency_ms, 1)
-
-        def _apply(bucket: _ScopeBucket) -> None:
-            ts = bucket.by_tool[tool]
-            ts.calls += 1
-            ts.total_latency_ms += rounded_ms
-            if not ok:
-                ts.errors += 1
-                code = error_code or "ERROR"
-                ts.error_codes[code] += 1
-                if code in _GUARDRAIL_ERROR_CODES:
-                    bucket.guardrails[f"mcp_service:{code}"] += 1
-
-        with self._lock:
-            _apply(self._global)
-            if user_id is not None:
-                _apply(self._by_user[str(user_id)])
-
+        usage = self._by_user[user_id]
+        stats = usage.by_tool[tool]
+        stats.calls += 1
+        stats.total_latency_ms += rounded_ms
+        if error_code is not None:
+            stats.errors += 1
+            stats.error_codes[error_code] += 1
+            if error_code in _GUARDRAIL_ERROR_CODES:
+                usage.guardrails[f"mcp_service:{error_code}"] += 1
         emit_event(
             "mcp_tool_call",
             tool=tool,
-            ok=ok,
+            ok=error_code is None,
             error_code=error_code,
             latency_ms=rounded_ms,
         )
 
-    def record_guardrail(
-        self,
-        *,
-        layer: str,
-        code: str,
-        turn_id: int | None = None,
-        user_id: UUID | str | None = None,
-    ) -> None:
-        key = f"{layer}:{code}"
-        with self._lock:
-            self._global.guardrails[key] += 1
-            if user_id is not None:
-                self._by_user[str(user_id)].guardrails[key] += 1
+    def record_guardrail(self, *, layer: str, code: str, turn_id: int, user_id: UUID) -> None:
+        self._by_user[user_id].guardrails[f"{layer}:{code}"] += 1
         emit_event("guardrail_block", layer=layer, code=code, turn_id=turn_id)
 
-    def user_snapshot(self, user_id: UUID | str) -> dict[str, Any]:
-        with self._lock:
-            bucket = self._by_user.get(str(user_id))
-            if bucket is None:
-                return _ScopeBucket().to_dict()
-            return bucket.to_dict()
-
-    def snapshot(self) -> dict[str, Any]:
-        with self._lock:
-            avg_http = (
-                round(self._http_latency_ms / self._http_total, 1) if self._http_total else 0.0
-            )
-            return {
-                "http": {
-                    "total": self._http_total,
-                    "avg_latency_ms": avg_http,
-                    "by_status": dict(sorted(self._http_by_status.items())),
-                    "by_route": dict(sorted(self._http_by_route.items())),
-                },
-                "totals": self._global.to_dict(),
-                "users_seen": len(self._by_user),
-            }
+    def user_snapshot(self, user_id: UUID) -> dict[str, Any]:
+        return self._by_user.get(user_id, _UserUsage()).to_dict()
 
 
 def _resolve_route_label(scope: Scope) -> str:
@@ -322,9 +238,8 @@ def _resolve_route_label(scope: Scope) -> str:
 class RequestTelemetryMiddleware:
     """Pure ASGI HTTP request telemetry middleware safe for SSE/Streamable HTTP."""
 
-    def __init__(self, app: ASGIApp, *, meter: UsageMeter) -> None:
+    def __init__(self, app: ASGIApp) -> None:
         self._app = app
-        self._meter = meter
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -349,10 +264,11 @@ class RequestTelemetryMiddleware:
         try:
             await self._app(scope, receive, _send_wrapper)
         finally:
-            self._meter.record_http(
+            emit_event(
+                "http_request",
                 method=method,
                 route=_resolve_route_label(scope),
                 status_code=status_code,
-                latency_ms=(time.perf_counter() - t0) * 1000.0,
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
                 is_stream=is_stream,
             )

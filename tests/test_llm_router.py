@@ -7,19 +7,22 @@ import json
 from collections.abc import AsyncIterator
 
 import pytest
+from helpers import fake_settings
 from langchain_core.messages import AIMessageChunk, HumanMessage
 
 from app.agent.llm_router import (
     InvalidModelOverrideError,
     LLMRouter,
-    ModelSpec,
-    _default_model_factory,
+    NoAvailableModelError,
     _is_retryable_provider_error,
-    build_openrouter_extra_body,
     extract_text,
+)
+from app.agent.llm_specs import (
+    ModelSpec,
+    build_openrouter_extra_body,
+    create_chat_model,
     load_model_specs,
 )
-from app.config import Settings
 
 
 class _RateLimitError(Exception):
@@ -74,23 +77,13 @@ def test_load_model_specs_json_and_env_keys() -> None:
         for s in _specs()
     ]
     assert "k1" not in repr(_specs()[0])
-    s_json = Settings(
-        _env_file=None,
-        database_url="postgresql://user:pass@localhost:5432/db",
-        supabase_url="https://example.supabase.co",
-        supabase_publishable_key="pub",
-        supabase_secret_key="sec",
+    s_json = fake_settings(
         llm_models_json=json.dumps(raw_specs),
     )
     loaded = load_model_specs(s_json)
     assert [s.name for s in loaded] == ["p1", "p2"]
 
-    s_env = Settings(
-        _env_file=None,
-        database_url="postgresql://user:pass@localhost:5432/db",
-        supabase_url="https://example.supabase.co",
-        supabase_publishable_key="pub",
-        supabase_secret_key="sec",
+    s_env = fake_settings(
         gemini_api_key="g-key",
         groq_api_key="gr-key",
     )
@@ -209,9 +202,7 @@ def test_fastest_mode_ewma_switching_and_model_override() -> None:
 
         # Explicit allowlisted override selects p1.
         calls.clear()
-        _, tel_ov = await router.stream_turn(
-            [HumanMessage(content="4")], [], model_override="p1"
-        )
+        _, tel_ov = await router.stream_turn([HumanMessage(content="4")], [], model_override="p1")
         assert tel_ov.name == "p1"
         assert calls == ["p1"]
 
@@ -222,7 +213,7 @@ def test_fastest_mode_ewma_switching_and_model_override() -> None:
     asyncio.run(_run())
 
 
-def test_router_audit_fixes_blocks_usage_retry_override_and_snapshot() -> None:
+def test_router_content_blocks_usage_retry_and_override() -> None:
     # Duplicate model names rejected.
     with pytest.raises(ValueError, match="Duplicate model name"):
         LLMRouter([_specs()[0], _specs()[0]])
@@ -257,11 +248,14 @@ def test_router_audit_fixes_blocks_usage_retry_override_and_snapshot() -> None:
 
     router = LLMRouter(_specs(), mode="priority", model_factory=_factory)
 
+    async def _collect(text: str) -> None:
+        deltas.append(text)
+
     async def _run() -> None:
         _, tel = await router.stream_turn(
             [HumanMessage(content="hi")],
             [],
-            on_text_delta=lambda txt: deltas.append(txt),
+            on_text_delta=_collect,
         )
         assert "".join(deltas) == "Hello world"
         assert tel.input_tokens == 100
@@ -269,26 +263,15 @@ def test_router_audit_fixes_blocks_usage_retry_override_and_snapshot() -> None:
 
         # Model override failure must NOT put provider into global cooldown.
         override_fail[0] = True
-        with pytest.raises(_RateLimitError):
+        with pytest.raises(NoAvailableModelError):
             await router.stream_turn([HumanMessage(content="hi")], [], model_override="p1")
-        assert router.health_snapshot()["p1"].failures == 0
         assert router.preview_next_model() == "p1"
-
-        # Mutating health_snapshot() copy must not alter internal router state.
-        snap = router.health_snapshot()
-        snap["p1"].failures = 99
-        assert router.health_snapshot()["p1"].failures == 0
 
     asyncio.run(_run())
 
 
 def test_openrouter_config_extra_body_headers_and_served_model_pricing() -> None:
-    s_or = Settings(
-        _env_file=None,
-        database_url="postgresql://user:pass@localhost:5432/db",
-        supabase_url="https://example.supabase.co",
-        supabase_publishable_key="pub",
-        supabase_secret_key="sec",
+    s_or = fake_settings(
         openrouter_api_key="or-key",
     )
     loaded = load_model_specs(s_or)
@@ -326,8 +309,8 @@ def test_openrouter_config_extra_body_headers_and_served_model_pricing() -> None
             ["google/gemini-3-flash-preview", "openai/gpt-5-mini", "openai/gpt-4o-mini"],
         )
 
-    # _default_model_factory forwards default_headers & extra_body and stays on Chat Completions.
-    chat_llm = _default_model_factory(spec, 15.0)
+    # create_chat_model forwards default_headers & extra_body and stays on Chat Completions.
+    chat_llm = create_chat_model(spec, 15.0)
     assert chat_llm.default_headers == {"X-Title": "Twiggy Genie"}
     assert chat_llm.extra_body == spec.extra_body
     assert chat_llm.use_responses_api is not True

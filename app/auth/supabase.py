@@ -55,7 +55,7 @@ def _extract_error_message(response: httpx.Response) -> str:
 
 
 class SupabaseAuthClient:
-    """Async wrapper over Supabase Auth endpoints needed for M1 and eval tokens."""
+    """Async wrapper over Supabase Auth endpoints."""
 
     def __init__(
         self,

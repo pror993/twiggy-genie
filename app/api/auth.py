@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import logging
 import secrets
-from typing import Annotated
+from typing import Annotated, Literal, NoReturn
 from uuid import UUID, uuid4
 
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from psycopg_pool import AsyncConnectionPool
 
 from app.auth.supabase import SupabaseAuthClient, SupabaseAuthError
@@ -22,12 +23,10 @@ from app.schemas.auth import (
 )
 from app.services.allergens import normalize_and_validate_allergens, normalize_city
 from app.services.geo import get_city_centroid
-from app.services.profiles import create_profile, load_auth_user
+from app.services.profiles import EVAL_EMAIL_DOMAIN, create_profile, load_auth_user
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["auth"])
-
-EVAL_EMAIL_DOMAIN = "eval.twiggy.local"
 
 
 def _get_auth_client(request: Request) -> SupabaseAuthClient:
@@ -45,7 +44,11 @@ async def _safe_delete_auth_user(auth_client: SupabaseAuthClient, user_id: UUID)
         logger.warning("Failed to roll back Supabase Auth user %s.", user_id, exc_info=False)
 
 
-def _raise_upstream_auth_error(exc: SupabaseAuthError, *, mode: str) -> None:
+def _raise_upstream_auth_error(
+    exc: SupabaseAuthError,
+    *,
+    mode: Literal["signup", "login", "eval"],
+) -> NoReturn:
     """Translate GoTrue errors while preserving 429 + Retry-After and 503/504."""
     headers = {"Retry-After": exc.retry_after} if exc.retry_after else None
 
@@ -104,7 +107,7 @@ async def _validate_profile_inputs(
     return city, allergens
 
 
-@router.post("/auth/signup", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/auth/signup", status_code=status.HTTP_201_CREATED)
 async def signup(
     payload: SignupRequest,
     pool: Annotated[AsyncConnectionPool, Depends(_get_pool)],
@@ -132,12 +135,19 @@ async def signup(
                 diet=payload.diet,
                 allergens=allergens,
                 default_budget=payload.budget,
-                address=payload.address.strip() if payload.address is not None else None,
+                address=payload.address,
                 lat=payload.lat,
                 lng=payload.lng,
                 is_eval=False,
                 email=session.email,
             )
+    except (UniqueViolation, ForeignKeyViolation) as exc:
+        # For an already registered email GoTrue returns the existing user, or a decoy id when
+        # it is confirmed. Neither was created by this request, so neither may be deleted.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="User already registered.",
+        ) from exc
     except Exception as exc:
         await _safe_delete_auth_user(auth_client, session.user_id)
         logger.exception("Profile creation failed after signup; rolled back Auth user.")
@@ -153,7 +163,7 @@ async def signup(
     )
 
 
-@router.post("/auth/login", response_model=AuthResponse)
+@router.post("/auth/login")
 async def login(
     payload: LoginRequest,
     pool: Annotated[AsyncConnectionPool, Depends(_get_pool)],
@@ -179,7 +189,7 @@ async def login(
     )
 
 
-@router.post("/eval/token", response_model=EvalTokenResponse)
+@router.post("/eval/token")
 async def create_eval_token(
     payload: EvalTokenRequest,
     pool: Annotated[AsyncConnectionPool, Depends(_get_pool)],
@@ -187,24 +197,12 @@ async def create_eval_token(
 ) -> EvalTokenResponse:
     """Create a fresh synthetic eval user and return a genuine ES256 bearer JWT.
 
-    TODO/DESIGN NOTE (eval-vs-real-world gap):
-    - Real human users keep strict rules: delivery `place_order` is blocked
-      without an address, and `eta_minutes` is NULL when coords are NULL.
-    - This grading-contract endpoint accepts optional `address`/`lat`/`lng`;
-      when omitted, it seeds a deterministic default address and the mean
-      `(lat, lng)` centroid of that city's seeded restaurants. This fallback
-      exists purely because the eval harness sends no address/coords and
-      external MCP clients only expose the 8 required tools (no `set_address`
-      tool). In real production this endpoint would be disabled or gated behind
-      an internal secret, and every user would set a real delivery address.
+    Omitted `address`/`lat`/`lng` fall back to a default address and the city centroid; the
+    design note in app/auth/__init__.py explains why only this endpoint may do so.
     """
     async with pool.connection() as conn:
         city, allergens = await _validate_profile_inputs(conn, payload.city, payload.allergens)
-        address = (
-            payload.address.strip()
-            if payload.address is not None
-            else f"Eval Default Address, {city}"
-        )
+        address = payload.address or f"Eval Default Address, {city}"
         if payload.lat is not None and payload.lng is not None:
             lat, lng = payload.lat, payload.lng
         else:

@@ -12,6 +12,8 @@ from jwt.exceptions import PyJWKClientConnectionError, PyJWKClientError, PyJWTEr
 
 ALLOWED_ALGORITHMS = ["ES256"]
 EXPECTED_AUDIENCE = "authenticated"
+# Tolerates small clock drift between this host and Supabase on exp/iat/nbf.
+CLOCK_SKEW_LEEWAY_SECONDS = 10
 
 
 class TokenVerificationError(Exception):
@@ -65,6 +67,8 @@ class JWKSJWTVerifier:
             raise JWKSUnavailableError("Unable to reach Supabase JWKS endpoint.") from exc
         except PyJWKClientError as exc:
             raise TokenVerificationError("Unknown JWT signing key.") from exc
+        except PyJWTError as exc:
+            raise TokenVerificationError("Malformed JWT.") from exc
 
         try:
             payload = jwt.decode(
@@ -73,6 +77,7 @@ class JWKSJWTVerifier:
                 algorithms=ALLOWED_ALGORITHMS,
                 audience=EXPECTED_AUDIENCE,
                 issuer=self._issuer,
+                leeway=CLOCK_SKEW_LEEWAY_SECONDS,
                 options={"require": ["exp", "sub", "aud", "iss"]},
             )
         except PyJWTError as exc:

@@ -27,6 +27,9 @@ from uuid import UUID
 
 CATALOG_SNAPSHOT_KEY = "catalog:snapshot:v1"
 
+# (clears of the whole cache, deletes of this key): changes whenever a key is invalidated.
+Generation = tuple[int, int]
+
 
 def profile_cache_key(user_id: UUID) -> str:
     return f"profile:{user_id}"
@@ -43,14 +46,14 @@ class CacheBackend(Protocol):
 
     def clear(self) -> None: ...
 
-    def get_generation(self, key: str) -> int: ...
+    def get_generation(self, key: str) -> Generation: ...
 
     def set_if_generation(
         self,
         key: str,
         value: Any,
         ttl_seconds: float,
-        expected_generation: int,
+        expected_generation: Generation,
     ) -> bool: ...
 
 
@@ -73,8 +76,8 @@ class InMemoryTTLCache:
         self._generations: dict[str, int] = {}
         self._global_generation = 0
 
-    def get_generation(self, key: str) -> int:
-        return self._global_generation + self._generations.get(key, 0)
+    def get_generation(self, key: str) -> Generation:
+        return self._global_generation, self._generations.get(key, 0)
 
     def get(self, key: str) -> Any | None:
         if not self._enabled:
@@ -111,7 +114,7 @@ class InMemoryTTLCache:
         key: str,
         value: Any,
         ttl_seconds: float,
-        expected_generation: int,
+        expected_generation: Generation,
     ) -> bool:
         """Write only if `key` has not been invalidated since `expected_generation`."""
         if not self._enabled or ttl_seconds <= 0:

@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from datetime import time
 from pathlib import Path
 
 import psycopg
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data" / "twiggy_genie_v1"
@@ -29,20 +30,10 @@ ALLERGENS: dict[str, str] = {
 }
 
 
-def load_database_url() -> str:
-    url = os.environ.get("DATABASE_URL")
-    if url:
-        return url
-    env_file = ROOT / ".env"
-    if env_file.exists():
-        for raw_line in env_file.read_text(encoding="utf-8").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, val = line.split("=", 1)
-            if key.strip() == "DATABASE_URL":
-                return val.strip().strip('"').strip("'")
-    raise RuntimeError("DATABASE_URL not found in environment or .env")
+class SeedSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=ROOT / ".env", extra="ignore")
+
+    database_url: SecretStr
 
 
 def parse_open_hours(value: str) -> tuple[time, time]:
@@ -102,9 +93,7 @@ def seed_catalog(conn: psycopg.Connection) -> None:
         for d in dishes
     ]
 
-    dish_allergen_rows = [
-        (d["id"], code) for d in dishes for code in d["allergens"]
-    ]
+    dish_allergen_rows = [(d["id"], code) for d in dishes for code in d["allergens"]]
     seeded_dish_ids = [d["id"] for d in dishes]
 
     with conn.transaction():
@@ -190,7 +179,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    db_url = load_database_url()
+    db_url = SeedSettings().database_url.get_secret_value()
     with psycopg.connect(db_url, connect_timeout=15) as conn:
         if args.apply_schema:
             apply_schema(conn)

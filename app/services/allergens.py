@@ -48,7 +48,7 @@ _DIET_ALIASES: dict[str, str] = {
     "non_vegetarian": "nonveg",
 }
 
-VALID_CITIES: dict[str, str] = {
+_CITY_ALIASES: dict[str, str] = {
     "bengaluru": "Bengaluru",
     "bangalore": "Bengaluru",
     "chennai": "Chennai",
@@ -61,24 +61,13 @@ VALID_CITIES: dict[str, str] = {
     "pune": "Pune",
 }
 
-CANONICAL_CITIES: tuple[str, ...] = (
-    "Bengaluru",
-    "Chennai",
-    "Delhi",
-    "Hyderabad",
-    "Mumbai",
-    "Pune",
-)
-
-VALID_DIETS: frozenset[str] = frozenset({"veg", "jain", "eggetarian", "nonveg"})
-
 
 def normalize_city(raw: str) -> str:
     """Return canonical city name (including unambiguous aliases) or raise ValueError."""
     key = re.sub(r"[\s-]+", " ", raw.strip().lower())
-    canonical = VALID_CITIES.get(key)
+    canonical = _CITY_ALIASES.get(key)
     if canonical is None:
-        allowed = ", ".join(CANONICAL_CITIES)
+        allowed = ", ".join(sorted(set(_CITY_ALIASES.values())))
         raise ValueError(f"Unsupported city {raw!r}. Must be one of: {allowed}.")
     return canonical
 
@@ -88,7 +77,7 @@ def normalize_diet(raw: str) -> str:
     key = re.sub(r"[\s-]+", "_", raw.strip().lower())
     canonical = _DIET_ALIASES.get(key)
     if canonical is None:
-        allowed = ", ".join(sorted(VALID_DIETS))
+        allowed = ", ".join(sorted(set(_DIET_ALIASES.values())))
         raise ValueError(f"Unsupported diet {raw!r}. Must be one of: {allowed}.")
     return canonical
 
@@ -108,9 +97,7 @@ def normalize_allergens(raw_codes: Sequence[str], valid_codes: set[str]) -> list
 
     if unknown:
         allowed = ", ".join(sorted(valid_codes))
-        raise ValueError(
-            f"Unknown allergen(s): {unknown}. Allowed codes: {allowed}."
-        )
+        raise ValueError(f"Unknown allergen(s): {unknown}. Allowed codes: {allowed}.")
     return sorted(resolved)
 
 

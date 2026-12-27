@@ -8,7 +8,7 @@ seeded restaurants table, instead of calling external routing/geocoding APIs
 - deterministic sub-millisecond latency with zero third-party rate-limit or
   timeout flakes during automated evals,
 - guaranteed spatial alignment with the seeded synthetic restaurant coordinates,
-- direct adherence to M2's distance-based ETA specification (prep + travel).
+- direct adherence to the brief's distance-based ETA specification (prep + travel).
 
 In a real production food-delivery app, this layer would use live road-network
 routing + traffic APIs (e.g., Google Maps / Mapbox / self-hosted OSRM) and
@@ -18,7 +18,6 @@ geocoded customer delivery addresses instead.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
@@ -29,6 +28,9 @@ ROAD_CIRCUITY_FACTOR = 1.35
 AVG_CITY_SPEED_KMH = 22.0
 MIN_TRAVEL_MINUTES = 5
 IST = ZoneInfo("Asia/Kolkata")
+MISSING_COORDS_NOTE = (
+    "Delivery ETA is unavailable without saved delivery coordinates; showing prep time only."
+)
 
 
 def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -79,21 +81,16 @@ def estimate_eta_minutes(
 def is_within_open_hours(
     open_time: time,
     close_time: time,
-    at: datetime | None = None,
+    at: datetime,
 ) -> bool:
     """Check whether `at` (converted to IST) falls within [open_time, close_time).
 
     Handles overnight windows where close_time < open_time (e.g. 18:00-02:00).
     Equal open_time and close_time is treated as open 24 hours.
     """
-    if at is None:
-        local_dt = datetime.now(IST)
-    else:
-        if at.tzinfo is None or at.utcoffset() is None:
-            raise ValueError("at must be a timezone-aware datetime")
-        local_dt = at.astimezone(IST)
-
-    local_t = local_dt.timetz().replace(tzinfo=None)
+    if at.utcoffset() is None:
+        raise ValueError("at must be a timezone-aware datetime")
+    local_t = at.astimezone(IST).time()
     if open_time == close_time:
         return True
     if open_time < close_time:
@@ -102,34 +99,11 @@ def is_within_open_hours(
     return local_t >= open_time or local_t < close_time
 
 
-def is_restaurant_open(
-    is_open: bool,
-    open_time: time,
-    close_time: time,
-    at: datetime | None = None,
-) -> bool:
-    """Evaluate both the explicit `is_open` flag and IST operating hours."""
-    return is_open and is_within_open_hours(open_time, close_time, at=at)
-
-
-def compute_city_centroid(coords: Sequence[tuple[float, float]]) -> tuple[float, float]:
-    """Return the deterministic arithmetic mean (lat, lng) of coordinates."""
-    if not coords:
-        raise ValueError("coords must not be empty")
-    count = len(coords)
-    avg_lat = sum(lat for lat, _ in coords) / count
-    avg_lng = sum(lng for _, lng in coords) / count
-    return avg_lat, avg_lng
-
-
 async def get_city_centroid(conn: psycopg.AsyncConnection, city: str) -> tuple[float, float]:
     """Return mean (lat, lng) of seeded restaurants for `city`.
 
-    TODO/DESIGN NOTE (eval-vs-real-world gap):
-    Call this ONLY from POST /api/eval/token when an eval profile omits lat/lng.
-    Real human users never receive a city-centroid fallback — delivery search
-    returns eta_minutes=None and delivery checkout is blocked until they set
-    a real delivery address.
+    Only POST /api/eval/token may use this (see the design note in app/auth/__init__.py);
+    human users never receive a fabricated location.
     """
     async with conn.cursor() as cur:
         await cur.execute(

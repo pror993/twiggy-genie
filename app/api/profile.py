@@ -2,85 +2,52 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.security import HTTPAuthorizationCredentials
+from fastapi import APIRouter, HTTPException, Request, status
 
-from app.auth.deps import _bearer_scheme, _unauthorized, get_current_user
-from app.auth.jwks import JWKSJWTVerifier, JWKSUnavailableError, TokenVerificationError
-from app.schemas.auth import AuthUser, ProfileResponse, ProfileUpdateRequest
+from app.auth.deps import BearerToken, CurrentUser, unauthorized, verify_claims
+from app.schemas.auth import ProfileResponse, ProfileUpdateRequest
 from app.services.allergens import normalize_city
-from app.services.cache import CacheBackend
 from app.services.profiles import patch_profile_atomic
 
 router = APIRouter(prefix="/api", tags=["profile"])
 
 
-@router.get("/profile", response_model=ProfileResponse)
-async def get_profile(
-    user: Annotated[AuthUser, Depends(get_current_user)],
-) -> ProfileResponse:
+def _to_profile_updates(payload: ProfileUpdateRequest) -> dict[str, Any]:
+    """Map explicitly sent request fields to normalized user_profiles values."""
+    updates = payload.model_dump(exclude_unset=True)
+    if "city" in updates:
+        updates["city"] = normalize_city(updates["city"])
+    if "budget" in updates:
+        updates["default_budget"] = updates.pop("budget")
+    return updates
+
+
+@router.get("/profile")
+async def get_profile(user: CurrentUser) -> ProfileResponse:
     """Return the authenticated user's profile (including lat/lng for map pins)."""
     return ProfileResponse.from_auth_user(user)
 
 
-@router.patch("/profile", response_model=ProfileResponse)
+@router.patch("/profile")
 async def patch_profile(
     request: Request,
     payload: ProfileUpdateRequest,
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
+    token: BearerToken,
 ) -> ProfileResponse:
-    """Update profile atomically on a dedicated IDLE connection; invalidate cache post-commit."""
-    if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
-        raise _unauthorized("Missing bearer token.")
-
-    verifier: JWKSJWTVerifier = request.app.state.jwt_verifier
+    """Update the profile atomically and invalidate its cache entry after commit."""
+    state = request.app.state
+    claims = await verify_claims(token, state.jwt_verifier)
     try:
-        claims = await verifier.verify_async(credentials.credentials)
-    except JWKSUnavailableError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Authentication keys temporarily unavailable.",
-        ) from exc
-    except TokenVerificationError as exc:
-        raise _unauthorized(str(exc)) from exc
-
-    fields = payload.model_fields_set
-    updates: dict[str, object] = {}
-    if "city" in fields and payload.city is not None:
-        try:
-            updates["city"] = normalize_city(payload.city)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
-            ) from exc
-    if "address" in fields:
-        updates["address"] = payload.address.strip() if payload.address is not None else None
-    if "lat" in fields:
-        updates["lat"] = payload.lat
-    if "lng" in fields:
-        updates["lng"] = payload.lng
-    if "diet" in fields and payload.diet is not None:
-        updates["diet"] = payload.diet
-    if "budget" in fields and payload.budget is not None:
-        updates["default_budget"] = payload.budget
-    if "allergens" in fields and payload.allergens is not None:
-        updates["allergens"] = payload.allergens
-
-    pool = request.app.state.db_pool
-    cache: CacheBackend | None = getattr(request.app.state, "cache", None)
-    try:
-        # Dedicated pool connection (starts IDLE) guarantees conn.transaction() executes a real
-        # Postgres COMMIT — not a savepoint — strictly before cache invalidation.
-        async with pool.connection() as conn:
+        updates = _to_profile_updates(payload)
+        async with state.db_pool.connection() as conn:
             updated = await patch_profile_atomic(
                 conn,
                 user_id=claims.user_id,
                 updates=updates,
                 email=claims.email,
-                cache=cache,
+                cache=state.cache,
             )
     except ValueError as exc:
         raise HTTPException(
@@ -88,6 +55,6 @@ async def patch_profile(
             detail=str(exc),
         ) from exc
     except LookupError as exc:
-        raise _unauthorized(str(exc)) from exc
+        raise unauthorized(str(exc)) from exc
 
     return ProfileResponse.from_auth_user(updated)

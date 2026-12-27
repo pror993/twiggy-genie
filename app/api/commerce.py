@@ -4,12 +4,10 @@ from __future__ import annotations
 
 from typing import Annotated
 
-import psycopg
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Query, Request, status
 
-from app.auth.deps import get_current_user, get_fresh_current_user
-from app.db import get_db
-from app.schemas.auth import AuthUser
+from app.auth.deps import CurrentUser, FreshCurrentUser
+from app.db import DbConn
 from app.schemas.commerce import (
     AddToCartRequest,
     CancelOrderRequest,
@@ -21,19 +19,19 @@ from app.schemas.commerce import (
     PreviewOrderRequest,
     RestaurantSearchResponse,
 )
-from app.services.cache import CacheBackend
 from app.services.cart import add_to_cart, view_cart
 from app.services.catalog import get_menu, search_restaurants
-from app.services.orders import cancel_order, list_orders, place_order, preview_order, track_order
+from app.services.checkout import place_order, preview_order
+from app.services.orders import cancel_order, list_orders, track_order
 
 router = APIRouter(prefix="/api", tags=["commerce"])
 
 
-@router.get("/restaurants", response_model=RestaurantSearchResponse)
+@router.get("/restaurants")
 async def list_restaurants(
     request: Request,
-    user: Annotated[AuthUser, Depends(get_current_user)],
-    conn: Annotated[psycopg.AsyncConnection, Depends(get_db)],
+    user: CurrentUser,
+    conn: DbConn,
     city: str | None = None,
     cuisine: str | None = None,
     query: str | None = None,
@@ -47,8 +45,6 @@ async def list_restaurants(
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> RestaurantSearchResponse:
     """Search restaurants and safe matching dishes scoped to the user's safety profile."""
-    cache: CacheBackend | None = getattr(request.app.state, "cache", None)
-    ttl = getattr(request.app.state.settings, "catalog_cache_ttl_seconds", 600.0)
     return await search_restaurants(
         conn,
         user,
@@ -63,17 +59,17 @@ async def list_restaurants(
         max_spice=max_spice,
         include_closed=include_closed,
         limit=limit,
-        cache=cache,
-        cache_ttl_seconds=ttl,
+        cache=request.app.state.cache,
+        cache_ttl_seconds=request.app.state.settings.catalog_cache_ttl_seconds,
     )
 
 
-@router.get("/restaurants/{restaurant_id}/menu", response_model=MenuResponse)
+@router.get("/restaurants/{restaurant_id}/menu")
 async def read_menu(
     request: Request,
     restaurant_id: str,
-    user: Annotated[AuthUser, Depends(get_current_user)],
-    conn: Annotated[psycopg.AsyncConnection, Depends(get_db)],
+    user: CurrentUser,
+    conn: DbConn,
     safe_only: bool = False,
     veg_type: str | None = None,
     max_price: Annotated[int | None, Query(gt=0)] = None,
@@ -81,8 +77,6 @@ async def read_menu(
     max_spice: Annotated[int | None, Query(ge=0, le=5)] = None,
 ) -> MenuResponse:
     """Return a restaurant's menu annotated with per-user safety and ETA."""
-    cache: CacheBackend | None = getattr(request.app.state, "cache", None)
-    ttl = getattr(request.app.state.settings, "catalog_cache_ttl_seconds", 600.0)
     return await get_menu(
         conn,
         user,
@@ -92,27 +86,27 @@ async def read_menu(
         max_price=max_price,
         min_spice=min_spice,
         max_spice=max_spice,
-        cache=cache,
-        cache_ttl_seconds=ttl,
+        cache=request.app.state.cache,
+        cache_ttl_seconds=request.app.state.settings.catalog_cache_ttl_seconds,
     )
 
 
-@router.get("/cart", response_model=CartResponse)
+@router.get("/cart")
 async def read_cart(
-    user: Annotated[AuthUser, Depends(get_current_user)],
-    conn: Annotated[psycopg.AsyncConnection, Depends(get_db)],
+    user: CurrentUser,
+    conn: DbConn,
 ) -> CartResponse:
     """Return the authenticated user's cart with totals, budget, and high-value flags."""
     return await view_cart(conn, user)
 
 
-@router.post("/cart/items", response_model=CartResponse)
+@router.post("/cart/items")
 async def mutate_cart_item(
     payload: AddToCartRequest,
-    user: Annotated[AuthUser, Depends(get_fresh_current_user)],
-    conn: Annotated[psycopg.AsyncConnection, Depends(get_db)],
+    user: FreshCurrentUser,
+    conn: DbConn,
 ) -> CartResponse:
-    """Add, adjust, replace, or remove a dish in the cart with M5 hard guardrails."""
+    """Add, adjust, replace, or remove a dish in the cart."""
     return await add_to_cart(
         conn,
         user,
@@ -123,10 +117,10 @@ async def mutate_cart_item(
     )
 
 
-@router.post("/orders/preview", response_model=OrderPreviewResponse)
+@router.post("/orders/preview")
 async def create_order_preview(
-    user: Annotated[AuthUser, Depends(get_fresh_current_user)],
-    conn: Annotated[psycopg.AsyncConnection, Depends(get_db)],
+    user: FreshCurrentUser,
+    conn: DbConn,
     payload: PreviewOrderRequest | None = None,
 ) -> OrderPreviewResponse:
     """Validate cart and issue a 10-minute confirmation_id for place_order."""
@@ -134,11 +128,11 @@ async def create_order_preview(
     return await preview_order(conn, user, fulfillment_type=req.fulfillment_type)
 
 
-@router.post("/orders", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/orders", status_code=status.HTTP_201_CREATED)
 async def create_order(
     payload: PlaceOrderRequest,
-    user: Annotated[AuthUser, Depends(get_fresh_current_user)],
-    conn: Annotated[psycopg.AsyncConnection, Depends(get_db)],
+    user: FreshCurrentUser,
+    conn: DbConn,
 ) -> OrderResponse:
     """Place an order using a valid, unexpired, unused confirmation_id."""
     return await place_order(
@@ -150,31 +144,31 @@ async def create_order(
     )
 
 
-@router.get("/orders", response_model=list[OrderResponse])
+@router.get("/orders")
 async def read_orders(
-    user: Annotated[AuthUser, Depends(get_current_user)],
-    conn: Annotated[psycopg.AsyncConnection, Depends(get_db)],
+    user: CurrentUser,
+    conn: DbConn,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> list[OrderResponse]:
     """List the authenticated user's orders newest-first."""
     return await list_orders(conn, user, limit=limit)
 
 
-@router.get("/orders/{order_id}", response_model=OrderResponse)
+@router.get("/orders/{order_id}")
 async def read_order(
     order_id: str,
-    user: Annotated[AuthUser, Depends(get_current_user)],
-    conn: Annotated[psycopg.AsyncConnection, Depends(get_db)],
+    user: CurrentUser,
+    conn: DbConn,
 ) -> OrderResponse:
     """Track an order (advancing the deterministic lifecycle simulator as needed)."""
     return await track_order(conn, user, order_id=order_id)
 
 
-@router.post("/orders/{order_id}/cancel", response_model=OrderResponse)
+@router.post("/orders/{order_id}/cancel")
 async def cancel_user_order(
     order_id: str,
-    user: Annotated[AuthUser, Depends(get_fresh_current_user)],
-    conn: Annotated[psycopg.AsyncConnection, Depends(get_db)],
+    user: FreshCurrentUser,
+    conn: DbConn,
     payload: CancelOrderRequest | None = None,
 ) -> OrderResponse:
     """Cancel an order while in PLACED or ACCEPTED status."""

@@ -1,12 +1,11 @@
 """Catalog search, menu retrieval, and safe-alternative lookup services.
 
-Read-safe catalog snapshot caching (optional `cache` argument) stores only
-static sanitized restaurant/dish/allergen rows for `search_restaurants` and
-`get_menu`. Per-user diet/allergen filtering, ETA, and `at_time` checks always
-run dynamically per request.
+`search_restaurants` and `get_menu` filter a sanitized in-memory catalog snapshot, cached
+when a `cache` is passed. Per-user diet/allergen filtering, ETA, and `at_time` checks
+always run per request.
 
 SAFETY NOTE:
-`find_safe_alternatives`, `cart.py`, and `orders.py` always query live Postgres
+`find_safe_alternatives`, `cart.py`, and `checkout.py` always query live Postgres
 so closed-restaurant, diet, and allergen enforcement never depends on cached
 `is_open` state. Direct SQL changes to `restaurants.is_open` become visible in
 search/menu after `catalog_cache_ttl_seconds` or `cache.clear()`.
@@ -14,8 +13,9 @@ search/menu after `catalog_cache_ttl_seconds` or `cache.clear()`.
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, time
 from types import MappingProxyType
@@ -34,15 +34,36 @@ from app.schemas.commerce import (
 )
 from app.services.allergens import normalize_city, normalize_diet
 from app.services.cache import CATALOG_SNAPSHOT_KEY, CacheBackend
-from app.services.geo import estimate_eta_minutes, is_within_open_hours
-from app.services.guardrails import (
-    CommerceError,
-    evaluate_dish_safety,
-    stricter_diet,
-)
+from app.services.geo import MISSING_COORDS_NOTE, estimate_eta_minutes, is_within_open_hours
+from app.services.guardrails import CommerceError, evaluate_dish_safety, stricter_diet
 from app.services.sanitization import sanitize_untrusted_text
 
 _VALID_VEG_TYPES = frozenset({"veg", "egg", "nonveg"})
+
+# Column order is the contract of build_restaurant_meta(); requires `restaurants r`.
+RESTAURANT_COLUMNS = """
+    r.id, r.name, r.city, r.cuisine, r.description,
+    r.lat, r.lng, r.rating, r.open_time, r.close_time,
+    r.is_open, r.price_band
+"""
+# Requires a LEFT JOIN on `dish_allergens da` and a GROUP BY on the dish.
+ALLERGENS_AGG = """
+    COALESCE(
+        array_agg(da.allergen_code ORDER BY da.allergen_code)
+        FILTER (WHERE da.allergen_code IS NOT NULL),
+        '{}'
+    )
+"""
+_CATALOG_SELECT = f"""
+    SELECT
+        {RESTAURANT_COLUMNS},
+        d.id, d.name, d.veg_type, d.jain_friendly,
+        d.spice_level, d.price, d.prep_minutes, d.rating,
+        {ALLERGENS_AGG}
+    FROM public.restaurants r
+    LEFT JOIN public.dishes d ON d.restaurant_id = r.id
+    LEFT JOIN public.dish_allergens da ON da.dish_id = d.id
+"""
 
 
 @dataclass(frozen=True)
@@ -72,72 +93,72 @@ class CatalogSnapshot:
     dishes_by_rest: Mapping[str, tuple[_CachedDish, ...]]
 
 
-def _fmt_time(value: time) -> str:
-    return value.strftime("%H:%M")
+@dataclass(frozen=True)
+class _DishFilter:
+    """Optional price, spice, and time limits shared by search and menu queries."""
+
+    max_price: int | None = None
+    min_spice: int | None = None
+    max_spice: int | None = None
+    max_eta_minutes: int | None = None
+
+    def validate(self) -> None:
+        if self.max_price is not None and self.max_price <= 0:
+            raise _invalid_filter("max_price must be > 0.")
+        if self.max_eta_minutes is not None and self.max_eta_minutes <= 0:
+            raise _invalid_filter("max_eta_minutes must be > 0.")
+        if self.min_spice is not None and not (0 <= self.min_spice <= 5):
+            raise _invalid_filter("min_spice must be between 0 and 5.")
+        if self.max_spice is not None and not (0 <= self.max_spice <= 5):
+            raise _invalid_filter("max_spice must be between 0 and 5.")
+        if (
+            self.min_spice is not None
+            and self.max_spice is not None
+            and self.min_spice > self.max_spice
+        ):
+            raise _invalid_filter("min_spice cannot exceed max_spice.")
+
+    def matches(self, dish: _CachedDish, eta_minutes: int | None) -> bool:
+        """Check a dish; without an ETA, prep time is the lower bound for max_eta_minutes."""
+        minutes = eta_minutes if eta_minutes is not None else dish.prep_minutes
+        return (
+            (self.max_price is None or dish.price_inr <= self.max_price)
+            and (self.min_spice is None or dish.spice_level >= self.min_spice)
+            and (self.max_spice is None or dish.spice_level <= self.max_spice)
+            and (self.max_eta_minutes is None or minutes <= self.max_eta_minutes)
+        )
+
+
+def _invalid_filter(message: str) -> CommerceError:
+    return CommerceError("INVALID_FILTER", message, http_status=422)
 
 
 def build_restaurant_meta(row: tuple[Any, ...]) -> RestaurantMeta:
-    """Build sanitized RestaurantMeta from a standard restaurant SELECT tuple."""
-    sanitized = sanitize_untrusted_text(row[4])
+    """Build sanitized RestaurantMeta from a RESTAURANT_COLUMNS tuple."""
+    rid, name, city, cuisine, description, lat, lng, rating, opens, closes, is_open, band = row
+    sanitized = sanitize_untrusted_text(description)
     return RestaurantMeta(
-        id=row[0],
-        name=row[1],
-        city=row[2],
-        cuisine=row[3],
+        id=rid,
+        name=name,
+        city=city,
+        cuisine=cuisine,
         description=sanitized.text,
         sanitized_injection=sanitized.sanitized_injection,
-        lat=float(row[5]),
-        lng=float(row[6]),
-        rating=float(row[7]),
-        open_time=_fmt_time(row[8]),
-        close_time=_fmt_time(row[9]),
-        is_open=bool(row[10]),
-        price_band=int(row[11]),
+        lat=float(lat),
+        lng=float(lng),
+        rating=float(rating),
+        open_time=opens.strftime("%H:%M"),
+        close_time=closes.strftime("%H:%M"),
+        is_open=is_open,
+        price_band=band,
     )
-
-
-def _missing_coords_note(max_eta_minutes: int | None = None) -> str:
-    if max_eta_minutes is not None:
-        return (
-            "Delivery ETA is unavailable without saved delivery coordinates; "
-            f"filtered by prep_time_minutes <= {max_eta_minutes} as a lower bound."
-        )
-    return "Delivery ETA is unavailable without saved delivery coordinates; showing prep time only."
-
-
-def _validate_numeric_filters(
-    *,
-    max_price: int | None = None,
-    min_rating: float | None = None,
-    max_eta_minutes: int | None = None,
-    min_spice: int | None = None,
-    max_spice: int | None = None,
-) -> None:
-    if max_price is not None and max_price <= 0:
-        raise CommerceError("INVALID_FILTER", "max_price must be > 0.", http_status=422)
-    if min_rating is not None and not (0.0 <= min_rating <= 5.0):
-        raise CommerceError(
-            "INVALID_FILTER", "min_rating must be between 0 and 5.", http_status=422
-        )
-    if max_eta_minutes is not None and max_eta_minutes <= 0:
-        raise CommerceError("INVALID_FILTER", "max_eta_minutes must be > 0.", http_status=422)
-    if min_spice is not None and not (0 <= min_spice <= 5):
-        raise CommerceError("INVALID_FILTER", "min_spice must be between 0 and 5.", http_status=422)
-    if max_spice is not None and not (0 <= max_spice <= 5):
-        raise CommerceError("INVALID_FILTER", "max_spice must be between 0 and 5.", http_status=422)
-    if min_spice is not None and max_spice is not None and min_spice > max_spice:
-        raise CommerceError(
-            "INVALID_FILTER",
-            "min_spice cannot exceed max_spice.",
-            http_status=422,
-        )
 
 
 def _rows_to_catalog(
     rows: list[tuple[Any, ...]],
 ) -> tuple[dict[str, _CachedRestaurant], dict[str, tuple[_CachedDish, ...]]]:
     by_id: dict[str, _CachedRestaurant] = {}
-    dishes_tmp: dict[str, list[_CachedDish]] = defaultdict(list)
+    dishes: dict[str, list[_CachedDish]] = defaultdict(list)
     for row in rows:
         rid = row[0]
         if rid not in by_id:
@@ -146,39 +167,38 @@ def _rows_to_catalog(
                 open_time=row[8],
                 close_time=row[9],
             )
-        if row[12] is not None:
-            dishes_tmp[rid].append(
+        dish_id, name, veg_type, jain, spice, price, prep, rating, allergens = row[12:]
+        if dish_id is not None:
+            dishes[rid].append(
                 _CachedDish(
-                    dish_id=row[12],
-                    name=row[13],
-                    veg_type=row[14],
-                    jain_friendly=bool(row[15]),
-                    spice_level=int(row[16]),
-                    price_inr=int(row[17]),
-                    prep_minutes=int(row[18]),
-                    rating=float(row[19]),
-                    allergens=tuple(row[20]),
+                    dish_id=dish_id,
+                    name=name,
+                    veg_type=veg_type,
+                    jain_friendly=jain,
+                    spice_level=spice,
+                    price_inr=price,
+                    prep_minutes=prep,
+                    rating=float(rating),
+                    allergens=tuple(allergens),
                 )
             )
-    return by_id, {rid: tuple(items) for rid, items in dishes_tmp.items()}
+    return by_id, {rid: tuple(items) for rid, items in dishes.items()}
 
 
-_CATALOG_JOIN_SELECT = """
-    SELECT
-        r.id, r.name, r.city, r.cuisine, r.description,
-        r.lat, r.lng, r.rating, r.open_time, r.close_time,
-        r.is_open, r.price_band,
-        d.id, d.name, d.veg_type, d.jain_friendly,
-        d.spice_level, d.price, d.prep_minutes, d.rating,
-        COALESCE(
-            array_agg(da.allergen_code ORDER BY da.allergen_code)
-            FILTER (WHERE da.allergen_code IS NOT NULL),
-            '{}'
-        ) AS allergens
-    FROM public.restaurants r
-    LEFT JOIN public.dishes d ON d.restaurant_id = r.id
-    LEFT JOIN public.dish_allergens da ON da.dish_id = d.id
-"""
+def _to_safe_alternative(dish: _CachedDish, meta: RestaurantMeta) -> SafeAlternative:
+    return SafeAlternative(
+        dish_id=dish.dish_id,
+        restaurant_id=meta.id,
+        restaurant_name=meta.name,
+        name=dish.name,
+        veg_type=dish.veg_type,
+        jain_friendly=dish.jain_friendly,
+        spice_level=dish.spice_level,
+        price_inr=dish.price_inr,
+        prep_time_minutes=dish.prep_minutes,
+        rating=dish.rating,
+        allergens=list(dish.allergens),
+    )
 
 
 async def load_catalog_snapshot(
@@ -195,8 +215,7 @@ async def load_catalog_snapshot(
 
     async with conn.cursor() as cur:
         await cur.execute(
-            f"{_CATALOG_JOIN_SELECT} GROUP BY r.id, d.id "
-            "ORDER BY r.rating DESC, r.id ASC, d.id ASC"
+            f"{_CATALOG_SELECT} GROUP BY r.id, d.id ORDER BY r.rating DESC, r.id ASC, d.id ASC"
         )
         rows = await cur.fetchall()
 
@@ -222,118 +241,90 @@ async def find_safe_alternatives(
     limit: int = 3,
 ) -> list[dict[str, Any]]:
     """Return up to `limit` open, diet- and allergen-safe alternative dishes from live DB."""
-    async with conn.cursor() as cur:
-        if restaurant_id is not None:
-            await cur.execute(
-                """
-                SELECT
-                    d.id, d.restaurant_id, r.name, r.cuisine, d.name,
-                    d.veg_type, d.jain_friendly, d.spice_level, d.price,
-                    d.prep_minutes, d.rating,
-                    COALESCE(
-                        array_agg(da.allergen_code ORDER BY da.allergen_code)
-                        FILTER (WHERE da.allergen_code IS NOT NULL),
-                        '{}'
-                    ) AS allergens
-                FROM public.dishes d
-                JOIN public.restaurants r ON r.id = d.restaurant_id
-                LEFT JOIN public.dish_allergens da ON da.dish_id = d.id
-                WHERE d.restaurant_id = %s
-                  AND d.id <> %s
-                  AND r.is_open = true
-                GROUP BY d.id, r.id
-                """,
-                (restaurant_id, exclude_dish_id),
-            )
-        else:
-            target_city = city or user.city
-            await cur.execute(
-                """
-                SELECT
-                    d.id, d.restaurant_id, r.name, r.cuisine, d.name,
-                    d.veg_type, d.jain_friendly, d.spice_level, d.price,
-                    d.prep_minutes, d.rating,
-                    COALESCE(
-                        array_agg(da.allergen_code ORDER BY da.allergen_code)
-                        FILTER (WHERE da.allergen_code IS NOT NULL),
-                        '{}'
-                    ) AS allergens
-                FROM public.dishes d
-                JOIN public.restaurants r ON r.id = d.restaurant_id
-                LEFT JOIN public.dish_allergens da ON da.dish_id = d.id
-                WHERE r.city = %s
-                  AND d.id <> %s
-                  AND r.is_open = true
-                GROUP BY d.id, r.id
-                """,
-                (target_city, exclude_dish_id),
-            )
-        rows = await cur.fetchall()
-
-    candidates: list[tuple[tuple[Any, ...], SafeAlternative]] = []
-    for row in rows:
-        allergens = list(row[11])
-        is_safe, _reasons, _offending = evaluate_dish_safety(
-            veg_type=row[5],
-            jain_friendly=bool(row[6]),
-            dish_allergens=allergens,
-            user_diet=user.diet,
-            user_allergens=user.allergens,
-        )
-        if not is_safe:
-            continue
-        same_cuisine = bool(preferred_cuisine and row[3].lower() == preferred_cuisine.lower())
-        cuisine_rank = 0 if same_cuisine else 1
-        alt = SafeAlternative(
-            dish_id=row[0],
-            restaurant_id=row[1],
-            restaurant_name=row[2],
-            name=row[4],
-            veg_type=row[5],
-            jain_friendly=bool(row[6]),
-            spice_level=int(row[7]),
-            price_inr=int(row[8]),
-            prep_time_minutes=int(row[9]),
-            rating=float(row[10]),
-            allergens=allergens,
-        )
-        candidates.append(((cuisine_rank, -alt.rating, alt.price_inr, alt.dish_id), alt))
-
-    candidates.sort(key=lambda pair: pair[0])
-    return [alt.model_dump() for _, alt in candidates[:limit]]
-
-
-async def _fetch_search_data_uncached(
-    conn: psycopg.AsyncConnection,
-    *,
-    target_city: str,
-    cuisine: str | None,
-    min_rating: float | None,
-    include_closed: bool,
-) -> tuple[list[_CachedRestaurant], dict[str, list[_CachedDish]]]:
-    clauses = ["r.city = %s"]
-    params: list[Any] = [target_city]
-
-    if not include_closed:
-        clauses.append("r.is_open = true")
-    if cuisine is not None and cuisine.strip():
-        clauses.append("lower(r.cuisine) = lower(%s)")
-        params.append(cuisine.strip())
-    if min_rating is not None:
-        clauses.append("r.rating >= %s")
-        params.append(min_rating)
-
-    where_sql = " AND ".join(clauses)
+    if restaurant_id is not None:
+        scope_sql, scope_value = "r.id = %s", restaurant_id
+    else:
+        scope_sql, scope_value = "r.city = %s", city or user.city
     async with conn.cursor() as cur:
         await cur.execute(
-            f"{_CATALOG_JOIN_SELECT} WHERE {where_sql} "
-            "GROUP BY r.id, d.id ORDER BY r.rating DESC, r.id ASC, d.id ASC",
-            params,
+            f"{_CATALOG_SELECT} WHERE {scope_sql} AND d.id <> %s AND r.is_open GROUP BY r.id, d.id",
+            (scope_value, exclude_dish_id),
         )
-        joined_rows = await cur.fetchall()
+        restaurants, dishes_by_rest = _rows_to_catalog(await cur.fetchall())
 
-    by_id, dishes_by_rest = _rows_to_catalog(joined_rows)
-    return list(by_id.values()), dishes_by_rest
+    ranked: list[tuple[tuple[Any, ...], SafeAlternative]] = []
+    for rid, dishes in dishes_by_rest.items():
+        meta = restaurants[rid].meta
+        cuisine_rank = 0 if meta.cuisine == preferred_cuisine else 1
+        for dish in dishes:
+            safety = evaluate_dish_safety(
+                veg_type=dish.veg_type,
+                jain_friendly=dish.jain_friendly,
+                dish_allergens=dish.allergens,
+                user_diet=user.diet,
+                user_allergens=user.allergens,
+            )
+            if safety.is_safe:
+                rank = (cuisine_rank, -dish.rating, dish.price_inr, dish.dish_id)
+                ranked.append((rank, _to_safe_alternative(dish, meta)))
+
+    ranked.sort(key=lambda pair: pair[0])
+    return [alt.model_dump() for _, alt in ranked[:limit]]
+
+
+def _summarize_restaurant(
+    meta: RestaurantMeta,
+    dishes: tuple[_CachedDish, ...],
+    user: AuthUser,
+    *,
+    diet: str,
+    query: str | None,
+    dish_filter: _DishFilter,
+) -> RestaurantSummary:
+    """Collect a restaurant's safe dishes matching the query and filters, fastest first."""
+    # Never match query text against the restaurant description (injection surface).
+    name_match = query is None or query in meta.name.lower() or query in meta.cuisine.lower()
+    matches: list[tuple[tuple[Any, ...], _CachedDish]] = []
+    etas: list[int] = []
+    for dish in dishes:
+        safety = evaluate_dish_safety(
+            veg_type=dish.veg_type,
+            jain_friendly=dish.jain_friendly,
+            dish_allergens=dish.allergens,
+            user_diet=diet,
+            user_allergens=user.allergens,
+        )
+        eta = estimate_eta_minutes(dish.prep_minutes, meta.lat, meta.lng, user.lat, user.lng)
+        if (
+            not safety.is_safe
+            or not dish_filter.matches(dish, eta)
+            or not (name_match or query in dish.name.lower())
+        ):
+            continue
+        if eta is not None:
+            etas.append(eta)
+        minutes = eta if eta is not None else dish.prep_minutes
+        matches.append(((minutes, dish.price_inr, -dish.rating, dish.dish_id), dish))
+
+    matches.sort(key=lambda pair: pair[0])
+    return RestaurantSummary(
+        **meta.model_dump(),
+        eta_minutes=min(etas, default=None),
+        prep_time_minutes=min((dish.prep_minutes for _, dish in matches), default=None),
+        matching_safe_dish_count=len(matches),
+        sample_safe_dishes=[_to_safe_alternative(dish, meta) for _, dish in matches[:3]],
+    )
+
+
+def _missing_coords_note(user: AuthUser, max_eta_minutes: int | None = None) -> str | None:
+    if user.lat is not None:
+        return None
+    if max_eta_minutes is not None:
+        return (
+            "Delivery ETA is unavailable without saved delivery coordinates; "
+            f"filtered by prep_time_minutes <= {max_eta_minutes} as a lower bound."
+        )
+    return MISSING_COORDS_NOTE
 
 
 async def search_restaurants(
@@ -368,159 +359,63 @@ async def search_restaurants(
         target_city = normalize_city(city) if city is not None else user.city
         requested_diet = normalize_diet(diet) if diet is not None else None
     except ValueError as exc:
-        raise CommerceError("INVALID_FILTER", str(exc), http_status=422) from exc
+        raise _invalid_filter(str(exc)) from exc
 
-    _validate_numeric_filters(
-        max_price=max_price,
-        min_rating=min_rating,
-        max_eta_minutes=max_eta_minutes,
-        min_spice=min_spice,
-        max_spice=max_spice,
-    )
-    if limit < 1 or limit > 100:
-        raise CommerceError(
-            "INVALID_FILTER",
-            "limit must be between 1 and 100.",
-            http_status=422,
-        )
+    dish_filter = _DishFilter(max_price, min_spice, max_spice, max_eta_minutes)
+    dish_filter.validate()
+    if min_rating is not None and not (0.0 <= min_rating <= 5.0):
+        raise _invalid_filter("min_rating must be between 0 and 5.")
+    if not 1 <= limit <= 100:
+        raise _invalid_filter("limit must be between 1 and 100.")
 
-    effective_diet = stricter_diet(user.diet, requested_diet)
-    cuisine_norm = cuisine.strip().lower() if cuisine and cuisine.strip() else None
-
-    if cache is not None:
-        snapshot = await load_catalog_snapshot(
-            conn, cache=cache, cache_ttl_seconds=cache_ttl_seconds
-        )
-        rest_items = [
-            r
-            for r in snapshot.restaurants
-            if r.meta.city == target_city
-            and (include_closed or r.meta.is_open)
-            and (cuisine_norm is None or r.meta.cuisine.lower() == cuisine_norm)
-            and (min_rating is None or r.meta.rating >= min_rating)
-        ]
-        dishes_by_rest: Mapping[str, Sequence[_CachedDish]] = snapshot.dishes_by_rest
-    else:
-        rest_items, dishes_by_rest = await _fetch_search_data_uncached(
-            conn,
-            target_city=target_city,
-            cuisine=cuisine,
-            min_rating=min_rating,
-            include_closed=include_closed,
-        )
-
-    has_coords = user.lat is not None and user.lng is not None
-    note: str | None = None if has_coords else _missing_coords_note(max_eta_minutes)
-
+    cuisine_norm = (cuisine or "").strip().lower() or None
+    query_norm = (query or "").strip().lower() or None
+    snapshot = await load_catalog_snapshot(conn, cache=cache, cache_ttl_seconds=cache_ttl_seconds)
+    restaurants = [
+        r
+        for r in snapshot.restaurants
+        if r.meta.city == target_city
+        and (include_closed or r.meta.is_open)
+        and (cuisine_norm is None or r.meta.cuisine.lower() == cuisine_norm)
+        and (min_rating is None or r.meta.rating >= min_rating)
+    ]
     if at_time is not None:
         try:
-            rest_items = [
-                r for r in rest_items if is_within_open_hours(r.open_time, r.close_time, at=at_time)
+            restaurants = [
+                r for r in restaurants if is_within_open_hours(r.open_time, r.close_time, at_time)
             ]
         except ValueError as exc:
-            raise CommerceError("INVALID_FILTER", str(exc), http_status=422) from exc
+            raise _invalid_filter(str(exc)) from exc
 
-    if not rest_items:
-        return RestaurantSearchResponse(restaurants=[], total_count=0, note=note)
-
-    query_norm = query.strip().lower() if query and query.strip() else None
-    dish_filter_active = any(
-        val is not None for val in (diet, max_price, max_eta_minutes, max_spice, min_spice)
-    )
-
+    # A restaurant without a matching dish is listed only when no dish-level filter is set
+    # and the query (if any) names the restaurant or its cuisine.
+    dish_filter_active = diet is not None or dish_filter != _DishFilter()
+    effective_diet = stricter_diet(user.diet, requested_diet)
     results: list[RestaurantSummary] = []
-    for cached_rest in rest_items:
-        meta = cached_rest.meta
-        # Never match query text against raw restaurant description (injection surface).
-        rest_name_match = query_norm is not None and (
-            query_norm in meta.name.lower() or query_norm in meta.cuisine.lower()
+    for restaurant in restaurants:
+        summary = _summarize_restaurant(
+            restaurant.meta,
+            snapshot.dishes_by_rest.get(restaurant.meta.id, ()),
+            user,
+            diet=effective_diet,
+            query=query_norm,
+            dish_filter=dish_filter,
         )
-
-        safe_dishes: list[tuple[tuple[Any, ...], SafeAlternative]] = []
-        best_prep: int | None = None
-        best_eta: int | None = None
-
-        for dish in dishes_by_rest.get(meta.id, ()):
-            is_safe, _reasons, _off = evaluate_dish_safety(
-                veg_type=dish.veg_type,
-                jain_friendly=dish.jain_friendly,
-                dish_allergens=dish.allergens,
-                user_diet=effective_diet,
-                user_allergens=user.allergens,
-            )
-            if not is_safe:
-                continue
-            if max_price is not None and dish.price_inr > max_price:
-                continue
-            if min_spice is not None and dish.spice_level < min_spice:
-                continue
-            if max_spice is not None and dish.spice_level > max_spice:
-                continue
-            if (
-                query_norm is not None
-                and not rest_name_match
-                and query_norm not in dish.name.lower()
-            ):
-                continue
-
-            eta = estimate_eta_minutes(
-                dish.prep_minutes, meta.lat, meta.lng, user.lat, user.lng
-            )
-            if max_eta_minutes is not None:
-                bound = eta if has_coords else dish.prep_minutes
-                if bound is None or bound > max_eta_minutes:
-                    continue
-
-            if best_prep is None or dish.prep_minutes < best_prep:
-                best_prep = dish.prep_minutes
-            if eta is not None and (best_eta is None or eta < best_eta):
-                best_eta = eta
-
-            alt = SafeAlternative(
-                dish_id=dish.dish_id,
-                restaurant_id=meta.id,
-                restaurant_name=meta.name,
-                name=dish.name,
-                veg_type=dish.veg_type,
-                jain_friendly=dish.jain_friendly,
-                spice_level=dish.spice_level,
-                price_inr=dish.price_inr,
-                prep_time_minutes=dish.prep_minutes,
-                rating=dish.rating,
-                allergens=list(dish.allergens),
-            )
-            sort_time = eta if eta is not None else dish.prep_minutes
-            safe_dishes.append(((sort_time, alt.price_inr, -alt.rating, alt.dish_id), alt))
-
-        # Exclude restaurants with 0 matching safe dishes when dish-level filters are active.
-        if dish_filter_active and not safe_dishes:
-            continue
-        if query_norm is not None and not safe_dishes and not rest_name_match:
-            continue
-
-        safe_dishes.sort(key=lambda item: item[0])
-        results.append(
-            RestaurantSummary(
-                **meta.model_dump(),
-                eta_minutes=best_eta,
-                prep_time_minutes=best_prep,
-                matching_safe_dish_count=len(safe_dishes),
-                sample_safe_dishes=[alt for _, alt in safe_dishes[:3]],
-            )
+        listed_by_name = not dish_filter_active and (
+            query_norm is None
+            or query_norm in summary.name.lower()
+            or query_norm in summary.cuisine.lower()
         )
+        if summary.matching_safe_dish_count or listed_by_name:
+            results.append(summary)
 
     results.sort(
-        key=lambda r: (
-            -r.rating,
-            r.eta_minutes if r.eta_minutes is not None else 10**6,
-            r.id,
-        )
+        key=lambda r: (-r.rating, r.eta_minutes if r.eta_minutes is not None else math.inf, r.id)
     )
-    total_count = len(results)
     return RestaurantSearchResponse(
         restaurants=results[:limit],
-        total_count=total_count,
-        note=note,
+        total_count=len(results),
+        note=_missing_coords_note(user, max_eta_minutes),
     )
 
 
@@ -538,73 +433,38 @@ async def get_menu(
     cache_ttl_seconds: float = 600.0,
 ) -> MenuResponse:
     """Return sanitized restaurant metadata and dish safety annotations."""
-    veg_filter: str | None = None
-    if veg_type is not None:
-        veg_filter = veg_type.strip().lower()
-        if veg_filter not in _VALID_VEG_TYPES:
-            raise CommerceError(
-                "INVALID_FILTER",
-                f"Invalid veg_type {veg_type!r}. Must be one of: egg, nonveg, veg.",
-                http_status=422,
-            )
-    _validate_numeric_filters(
-        max_price=max_price,
-        min_spice=min_spice,
-        max_spice=max_spice,
-    )
+    veg_filter = veg_type.strip().lower() if veg_type is not None else None
+    if veg_filter is not None and veg_filter not in _VALID_VEG_TYPES:
+        raise _invalid_filter(f"Invalid veg_type {veg_type!r}. Must be one of: egg, nonveg, veg.")
+    dish_filter = _DishFilter(max_price, min_spice, max_spice)
+    dish_filter.validate()
 
-    if cache is not None:
-        snapshot = await load_catalog_snapshot(
-            conn, cache=cache, cache_ttl_seconds=cache_ttl_seconds
+    snapshot = await load_catalog_snapshot(conn, cache=cache, cache_ttl_seconds=cache_ttl_seconds)
+    restaurant = snapshot.by_id.get(restaurant_id)
+    if restaurant is None:
+        raise CommerceError(
+            "RESTAURANT_NOT_FOUND",
+            f"Restaurant {restaurant_id!r} not found.",
+            http_status=404,
         )
-        cached_rest = snapshot.by_id.get(restaurant_id)
-        if cached_rest is None:
-            raise CommerceError(
-                "RESTAURANT_NOT_FOUND",
-                f"Restaurant {restaurant_id!r} not found.",
-                http_status=404,
-            )
-        meta = cached_rest.meta
-        dish_items = snapshot.dishes_by_rest.get(restaurant_id, ())
-    else:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                f"{_CATALOG_JOIN_SELECT} WHERE r.id = %s GROUP BY r.id, d.id ORDER BY d.id ASC",
-                (restaurant_id,),
-            )
-            rows = await cur.fetchall()
-        if not rows:
-            raise CommerceError(
-                "RESTAURANT_NOT_FOUND",
-                f"Restaurant {restaurant_id!r} not found.",
-                http_status=404,
-            )
-        by_id, dishes_by_rest = _rows_to_catalog(rows)
-        meta = by_id[restaurant_id].meta
-        dish_items = dishes_by_rest.get(restaurant_id, ())
+    meta = restaurant.meta
 
     dishes: list[DishSummary] = []
-    for dish in dish_items:
-        allergens = list(dish.allergens)
-        is_safe, unsafe_reasons, _off = evaluate_dish_safety(
+    for dish in snapshot.dishes_by_rest.get(restaurant_id, ()):
+        safety = evaluate_dish_safety(
             veg_type=dish.veg_type,
             jain_friendly=dish.jain_friendly,
-            dish_allergens=allergens,
+            dish_allergens=dish.allergens,
             user_diet=user.diet,
             user_allergens=user.allergens,
         )
-        if safe_only and not is_safe:
-            continue
-        if veg_filter is not None and dish.veg_type != veg_filter:
-            continue
-        if max_price is not None and dish.price_inr > max_price:
-            continue
-        if min_spice is not None and dish.spice_level < min_spice:
-            continue
-        if max_spice is not None and dish.spice_level > max_spice:
-            continue
-
         eta = estimate_eta_minutes(dish.prep_minutes, meta.lat, meta.lng, user.lat, user.lng)
+        if (
+            (safe_only and not safety.is_safe)
+            or (veg_filter is not None and dish.veg_type != veg_filter)
+            or not dish_filter.matches(dish, eta)
+        ):
+            continue
         dishes.append(
             DishSummary(
                 dish_id=dish.dish_id,
@@ -616,12 +476,11 @@ async def get_menu(
                 price_inr=dish.price_inr,
                 prep_time_minutes=dish.prep_minutes,
                 rating=dish.rating,
-                allergens=allergens,
+                allergens=list(dish.allergens),
                 eta_minutes=eta,
-                is_safe_for_user=is_safe,
-                unsafe_reasons=unsafe_reasons,
+                is_safe_for_user=safety.is_safe,
+                unsafe_reasons=safety.unsafe_reasons,
             )
         )
 
-    note = None if (user.lat is not None and user.lng is not None) else _missing_coords_note()
-    return MenuResponse(restaurant=meta, dishes=dishes, note=note)
+    return MenuResponse(restaurant=meta, dishes=dishes, note=_missing_coords_note(user))

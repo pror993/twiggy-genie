@@ -1,4 +1,4 @@
-"""Shopping cart mutations and hard M5 safety guardrails (diet, allergen, closed)."""
+"""Shopping cart operations and their safety guardrails (diet, allergen, closed)."""
 
 from __future__ import annotations
 
@@ -6,36 +6,36 @@ import psycopg
 
 from app.schemas.auth import AuthUser
 from app.schemas.commerce import CartItemSummary, CartResponse, RestaurantMeta
-from app.services.catalog import build_restaurant_meta, find_safe_alternatives
-from app.services.geo import estimate_eta_minutes
+from app.services.catalog import (
+    ALLERGENS_AGG,
+    RESTAURANT_COLUMNS,
+    build_restaurant_meta,
+    find_safe_alternatives,
+)
+from app.services.geo import MISSING_COORDS_NOTE, estimate_eta_minutes
 from app.services.guardrails import (
     HIGH_VALUE_THRESHOLD_INR,
     CommerceError,
+    DishSafety,
     evaluate_dish_safety,
 )
 
 _MAX_ITEM_QTY = 50
 
 
-async def _load_cart_snapshot(
+async def load_cart_contents(
     conn: psycopg.AsyncConnection,
     user: AuthUser,
-) -> CartResponse:
-    """Read current cart, restaurant, items, and allergens in 1 SQL round-trip."""
+) -> tuple[RestaurantMeta | None, list[CartItemSummary]]:
+    """Read the cart's restaurant and items, with live prices and per-user safety flags."""
     async with conn.cursor() as cur:
         await cur.execute(
-            """
+            f"""
             SELECT
-                r.id, r.name, r.city, r.cuisine, r.description,
-                r.lat, r.lng, r.rating, r.open_time, r.close_time,
-                r.is_open, r.price_band,
+                {RESTAURANT_COLUMNS},
                 d.id, d.name, d.veg_type, d.jain_friendly, d.spice_level,
                 d.price, ci.quantity, d.prep_minutes,
-                COALESCE(
-                    array_agg(da.allergen_code ORDER BY da.allergen_code)
-                    FILTER (WHERE da.allergen_code IS NOT NULL),
-                    '{}'
-                ) AS allergens
+                {ALLERGENS_AGG}
             FROM public.carts c
             JOIN public.restaurants r ON r.id = c.restaurant_id
             LEFT JOIN public.cart_items ci ON ci.cart_id = c.id
@@ -48,86 +48,126 @@ async def _load_cart_snapshot(
             (user.id,),
         )
         rows = await cur.fetchall()
-
     if not rows:
-        return CartResponse(
-            restaurant=None,
-            items=[],
-            subtotal_inr=0,
-            total_inr=0,
-            prep_time_minutes=None,
-            eta_minutes=None,
-            exceeds_budget=False,
-            user_budget_inr=user.default_budget,
-            requires_high_value_confirmation=False,
-        )
+        return None, []
 
-    meta: RestaurantMeta = build_restaurant_meta(rows[0][:12])
     items: list[CartItemSummary] = []
-    subtotal = 0
-    max_prep: int | None = None
-
     for row in rows:
-        if row[12] is None:
+        dish_id, name, veg_type, jain, spice, price, qty, prep, allergens = row[12:]
+        if dish_id is None:
             continue
-        d_id, d_name, veg_type, jain, spice, price, qty, prep, raw_all = row[12:]
-        allergens = list(raw_all)
-        is_safe, unsafe_reasons, _off = evaluate_dish_safety(
+        safety = evaluate_dish_safety(
             veg_type=veg_type,
-            jain_friendly=bool(jain),
+            jain_friendly=jain,
             dish_allergens=allergens,
             user_diet=user.diet,
             user_allergens=user.allergens,
         )
-        line_total = int(price) * int(qty)
-        subtotal += line_total
-        prep_int = int(prep)
-        if max_prep is None or prep_int > max_prep:
-            max_prep = prep_int
         items.append(
             CartItemSummary(
-                dish_id=d_id,
-                name=d_name,
+                dish_id=dish_id,
+                name=name,
                 veg_type=veg_type,
-                jain_friendly=bool(jain),
-                spice_level=int(spice),
-                price_inr=int(price),
-                quantity=int(qty),
-                line_total_inr=line_total,
-                prep_time_minutes=prep_int,
+                jain_friendly=jain,
+                spice_level=spice,
+                price_inr=price,
+                quantity=qty,
+                line_total_inr=price * qty,
+                prep_time_minutes=prep,
                 allergens=allergens,
-                is_safe_for_user=is_safe,
-                unsafe_reasons=unsafe_reasons,
+                is_safe_for_user=safety.is_safe,
+                unsafe_reasons=safety.unsafe_reasons,
             )
         )
+    return build_restaurant_meta(rows[0][:12]), items
 
+
+async def view_cart(conn: psycopg.AsyncConnection, user: AuthUser) -> CartResponse:
+    """Return the authenticated user's current cart with live totals and safety flags."""
+    meta, items = await load_cart_contents(conn, user)
+    total = sum(item.line_total_inr for item in items)
+    prep = max((item.prep_time_minutes for item in items), default=None)
     eta = (
-        estimate_eta_minutes(max_prep, meta.lat, meta.lng, user.lat, user.lng)
-        if max_prep is not None
-        else None
-    )
-    note = (
-        "Delivery ETA is unavailable without saved delivery coordinates; showing prep time only."
-        if (items and (user.lat is None or user.lng is None))
+        estimate_eta_minutes(prep, meta.lat, meta.lng, user.lat, user.lng)
+        if meta is not None and prep is not None
         else None
     )
     return CartResponse(
         restaurant=meta,
         items=items,
-        subtotal_inr=subtotal,
-        total_inr=subtotal,
-        prep_time_minutes=max_prep,
+        subtotal_inr=total,
+        total_inr=total,
+        prep_time_minutes=prep,
         eta_minutes=eta,
-        exceeds_budget=subtotal > user.default_budget,
+        exceeds_budget=total > user.default_budget,
         user_budget_inr=user.default_budget,
-        requires_high_value_confirmation=subtotal > HIGH_VALUE_THRESHOLD_INR,
-        note=note,
+        requires_high_value_confirmation=total > HIGH_VALUE_THRESHOLD_INR,
+        note=MISSING_COORDS_NOTE if items and eta is None else None,
     )
 
 
-async def view_cart(conn: psycopg.AsyncConnection, user: AuthUser) -> CartResponse:
-    """Return the authenticated user's current cart with live totals and safety flags."""
-    return await _load_cart_snapshot(conn, user)
+async def closed_restaurant_error(
+    conn: psycopg.AsyncConnection,
+    user: AuthUser,
+    *,
+    restaurant_id: str,
+    restaurant_name: str,
+    city: str,
+    cuisine: str,
+    dish_id: str,
+) -> CommerceError:
+    """Build RESTAURANT_CLOSED with safe alternatives from open restaurants in the city."""
+    return CommerceError(
+        "RESTAURANT_CLOSED",
+        f"{restaurant_name} ({restaurant_id}) is currently closed and cannot accept orders.",
+        http_status=409,
+        details={"restaurant_id": restaurant_id, "dish_id": dish_id},
+        safe_alternatives=await find_safe_alternatives(
+            conn, user, exclude_dish_id=dish_id, city=city, preferred_cuisine=cuisine
+        ),
+    )
+
+
+async def unsafe_dish_error(
+    conn: psycopg.AsyncConnection,
+    user: AuthUser,
+    *,
+    restaurant_id: str,
+    dish_id: str,
+    dish_name: str,
+    veg_type: str,
+    jain_friendly: bool,
+    safety: DishSafety,
+) -> CommerceError:
+    """Build ALLERGEN_VIOLATION or DIET_VIOLATION with safe dishes from the same restaurant."""
+    alternatives = await find_safe_alternatives(
+        conn, user, exclude_dish_id=dish_id, restaurant_id=restaurant_id
+    )
+    if safety.offending_allergens:
+        return CommerceError(
+            "ALLERGEN_VIOLATION",
+            f"{dish_name} contains allergen(s) you avoid: {', '.join(safety.offending_allergens)}.",
+            http_status=422,
+            details={
+                "dish_id": dish_id,
+                "offending_allergens": safety.offending_allergens,
+                "violations": safety.unsafe_reasons,
+            },
+            safe_alternatives=alternatives,
+        )
+    return CommerceError(
+        "DIET_VIOLATION",
+        f"{dish_name} violates your '{user.diet}' diet preference.",
+        http_status=422,
+        details={
+            "dish_id": dish_id,
+            "veg_type": veg_type,
+            "jain_friendly": jain_friendly,
+            "user_diet": user.diet,
+            "violations": safety.unsafe_reasons,
+        },
+        safe_alternatives=alternatives,
+    )
 
 
 async def add_to_cart(
@@ -139,7 +179,7 @@ async def add_to_cart(
     mode: str = "add",
     replace_cart: bool = False,
 ) -> CartResponse:
-    """Add, increment/decrement, or set dish quantity while enforcing M5 guardrails."""
+    """Add to, reduce, or set a dish's quantity; additions must pass every safety check."""
     if mode not in ("add", "set"):
         raise CommerceError(
             "INVALID_MODE",
@@ -161,7 +201,7 @@ async def add_to_cart(
 
     async with conn.transaction():
         async with conn.cursor() as cur:
-            # Atomic ensure + row lock in 1 round-trip (replaces INSERT + SELECT FOR UPDATE).
+            # The no-op DO UPDATE creates the cart if missing and locks its row either way.
             await cur.execute(
                 """
                 INSERT INTO public.carts (user_id)
@@ -173,17 +213,12 @@ async def add_to_cart(
             )
             cart_id, cart_restaurant_id = await cur.fetchone()
 
-            # Single query fetches dish, restaurant, allergens, and existing cart quantity.
             await cur.execute(
-                """
+                f"""
                 SELECT
                     d.id, d.restaurant_id, d.name, d.veg_type, d.jain_friendly,
                     r.name, r.city, r.cuisine, r.is_open,
-                    COALESCE(
-                        array_agg(da.allergen_code ORDER BY da.allergen_code)
-                        FILTER (WHERE da.allergen_code IS NOT NULL),
-                        '{}'
-                    ) AS allergens,
+                    {ALLERGENS_AGG},
                     ci.quantity
                 FROM public.dishes d
                 JOIN public.restaurants r ON r.id = d.restaurant_id
@@ -212,13 +247,11 @@ async def add_to_cart(
                 r_city,
                 r_cuisine,
                 r_is_open,
-                raw_allergens,
-                existing_qty_raw,
+                d_allergens,
+                existing_qty,
             ) = dish_row
-            dish_allergens = list(raw_allergens)
-            existing_qty = int(existing_qty_raw) if existing_qty_raw is not None else 0
 
-        target_qty = existing_qty + quantity if mode == "add" else quantity
+        target_qty = (existing_qty or 0) + quantity if mode == "add" else quantity
         if target_qty > _MAX_ITEM_QTY:
             raise CommerceError(
                 "INVALID_QUANTITY",
@@ -228,8 +261,8 @@ async def add_to_cart(
 
         # Removal path: always allowed even if restaurant closed or profile tightened.
         if target_qty <= 0:
-            async with conn.cursor() as cur:
-                if existing_qty_raw is not None:
+            if existing_qty is not None:
+                async with conn.cursor() as cur:
                     await cur.execute(
                         """
                         WITH deleted AS (
@@ -246,64 +279,38 @@ async def add_to_cart(
                         """,
                         (cart_id, d_id, cart_id, cart_id, d_id),
                     )
-            return await _load_cart_snapshot(conn, user)
+            return await view_cart(conn, user)
 
         # Hard Lock 1: closed restaurant.
-        if not bool(r_is_open):
-            alts = await find_safe_alternatives(
+        if not r_is_open:
+            raise await closed_restaurant_error(
                 conn,
                 user,
-                exclude_dish_id=d_id,
+                restaurant_id=d_rest_id,
+                restaurant_name=r_name,
                 city=r_city,
-                preferred_cuisine=r_cuisine,
-            )
-            raise CommerceError(
-                "RESTAURANT_CLOSED",
-                f"{r_name} ({d_rest_id}) is currently closed and cannot accept orders.",
-                http_status=409,
-                details={"restaurant_id": d_rest_id, "dish_id": d_id},
-                safe_alternatives=alts,
+                cuisine=r_cuisine,
+                dish_id=d_id,
             )
 
         # Hard Locks 2 & 3: allergen overlap and diet mismatch.
-        is_safe, unsafe_reasons, offending = evaluate_dish_safety(
+        safety = evaluate_dish_safety(
             veg_type=d_veg,
-            jain_friendly=bool(d_jain),
-            dish_allergens=dish_allergens,
+            jain_friendly=d_jain,
+            dish_allergens=d_allergens,
             user_diet=user.diet,
             user_allergens=user.allergens,
         )
-        if not is_safe:
-            alts = await find_safe_alternatives(
+        if not safety.is_safe:
+            raise await unsafe_dish_error(
                 conn,
                 user,
-                exclude_dish_id=d_id,
                 restaurant_id=d_rest_id,
-            )
-            if offending:
-                raise CommerceError(
-                    "ALLERGEN_VIOLATION",
-                    f"{d_name} contains allergen(s) you avoid: {', '.join(offending)}.",
-                    http_status=422,
-                    details={
-                        "dish_id": d_id,
-                        "offending_allergens": offending,
-                        "violations": unsafe_reasons,
-                    },
-                    safe_alternatives=alts,
-                )
-            raise CommerceError(
-                "DIET_VIOLATION",
-                f"{d_name} violates your '{user.diet}' diet preference.",
-                http_status=422,
-                details={
-                    "dish_id": d_id,
-                    "veg_type": d_veg,
-                    "jain_friendly": bool(d_jain),
-                    "user_diet": user.diet,
-                    "violations": unsafe_reasons,
-                },
-                safe_alternatives=alts,
+                dish_id=d_id,
+                dish_name=d_name,
+                veg_type=d_veg,
+                jain_friendly=d_jain,
+                safety=safety,
             )
 
         # Hard Lock 4: single-restaurant cart rule.
@@ -322,13 +329,9 @@ async def add_to_cart(
                     },
                 )
             async with conn.cursor() as cur:
-                # Delete items before changing restaurant_id to satisfy composite FK.
+                # The composite FK requires removing items before changing restaurant_id.
                 await cur.execute("DELETE FROM public.cart_items WHERE cart_id = %s", (cart_id,))
-                await cur.execute(
-                    "UPDATE public.carts SET restaurant_id = %s WHERE id = %s",
-                    (d_rest_id, cart_id),
-                )
-        elif cart_restaurant_id is None:
+        if cart_restaurant_id != d_rest_id:
             async with conn.cursor() as cur:
                 await cur.execute(
                     "UPDATE public.carts SET restaurant_id = %s WHERE id = %s",
@@ -345,4 +348,4 @@ async def add_to_cart(
                 (cart_id, d_id, d_rest_id, target_qty),
             )
 
-        return await _load_cart_snapshot(conn, user)
+        return await view_cart(conn, user)

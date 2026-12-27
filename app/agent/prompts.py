@@ -15,10 +15,27 @@ _UNTRUSTED_OPEN = "<untrusted_catalog_data>"
 _UNTRUSTED_CLOSE = "</untrusted_catalog_data>"
 _TAG_RE = re.compile(r"</?\s*untrusted_catalog_data\b[^>]*>", re.IGNORECASE)
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
-_UNTRUSTED_KEYS = frozenset(
-    {"description", "name", "restaurant_name", "cuisine", "cancel_reason"}
-)
+_UNTRUSTED_KEYS = frozenset({"description", "name", "restaurant_name", "cuisine", "cancel_reason"})
 _COMPACTABLE_TOOLS = frozenset({"search_restaurants", "get_menu"})
+_DISH_FIELDS = (
+    "dish_id",
+    "name",
+    "veg_type",
+    "spice_level",
+    "price_inr",
+    "prep_time_minutes",
+    "rating",
+)
+_SEARCH_RESTAURANT_FIELDS = (
+    "id",
+    "name",
+    "cuisine",
+    "description",
+    "rating",
+    "prep_time_minutes",
+    "matching_safe_dish_count",
+)
+_MENU_RESTAURANT_FIELDS = ("id", "name", "cuisine", "description", "rating", "is_open")
 
 # Prefix-stable invariant system rules (no user/turn data) to maximize provider prompt caching.
 STATIC_SYSTEM_PROMPT = (
@@ -95,93 +112,39 @@ def wrap_untrusted_catalog_payload(payload: Any) -> Any:
     return payload
 
 
+def _pick(source: dict[str, Any], always: Sequence[str], if_set: Sequence[str]) -> dict[str, Any]:
+    """Copy `always` keys, plus `if_set` keys that are not None, False, or empty."""
+    return {k: source.get(k) for k in always} | {k: source[k] for k in if_set if source.get(k)}
+
+
 def _project_search_for_llm(parsed: dict[str, Any]) -> dict[str, Any]:
-    """Strip redundant/verbose fields from search_restaurants for LLM context efficiency."""
-    restaurants: list[dict[str, Any]] = []
-    for r in parsed.get("restaurants", ()):
-        samples: list[dict[str, Any]] = []
-        for d in r.get("sample_safe_dishes", ()):
-            sd: dict[str, Any] = {
-                "dish_id": d.get("dish_id"),
-                "name": d.get("name"),
-                "veg_type": d.get("veg_type"),
-                "spice_level": d.get("spice_level"),
-                "price_inr": d.get("price_inr"),
-                "prep_time_minutes": d.get("prep_time_minutes"),
-                "rating": d.get("rating"),
-            }
-            if d.get("jain_friendly"):
-                sd["jain_friendly"] = True
-            if d.get("allergens"):
-                sd["allergens"] = d["allergens"]
-            samples.append(sd)
-
-        sr: dict[str, Any] = {
-            "id": r.get("id"),
-            "name": r.get("name"),
-            "cuisine": r.get("cuisine"),
-            "description": r.get("description"),
-            "rating": r.get("rating"),
-            "prep_time_minutes": r.get("prep_time_minutes"),
-            "matching_safe_dish_count": r.get("matching_safe_dish_count"),
-            "sample_safe_dishes": samples,
-        }
-        if r.get("eta_minutes") is not None:
-            sr["eta_minutes"] = r["eta_minutes"]
-        if r.get("is_open") is False:
-            sr["is_open"] = False
-        restaurants.append(sr)
-
-    out: dict[str, Any] = {
-        "ok": True,
-        "total_count": parsed.get("total_count", len(restaurants)),
-        "restaurants": restaurants,
-    }
-    if parsed.get("note"):
-        out["note"] = parsed["note"]
-    return out
+    """Keep only the search_restaurants fields the model needs."""
+    restaurants = []
+    for restaurant in parsed["restaurants"]:
+        projected = _pick(restaurant, _SEARCH_RESTAURANT_FIELDS, ("eta_minutes",))
+        if not restaurant["is_open"]:
+            projected["is_open"] = False
+        projected["sample_safe_dishes"] = [
+            _pick(dish, _DISH_FIELDS, ("jain_friendly", "allergens"))
+            for dish in restaurant["sample_safe_dishes"]
+        ]
+        restaurants.append(projected)
+    return _pick(parsed, ("ok", "total_count"), ("note",)) | {"restaurants": restaurants}
 
 
 def _project_menu_for_llm(parsed: dict[str, Any]) -> dict[str, Any]:
-    """Strip redundant/verbose fields from get_menu for LLM context efficiency."""
-    raw_rest = parsed.get("restaurant") or {}
-    dishes: list[dict[str, Any]] = []
-    for d in parsed.get("dishes", ()):
-        sd: dict[str, Any] = {
-            "dish_id": d.get("dish_id"),
-            "name": d.get("name"),
-            "veg_type": d.get("veg_type"),
-            "spice_level": d.get("spice_level"),
-            "price_inr": d.get("price_inr"),
-            "prep_time_minutes": d.get("prep_time_minutes"),
-            "rating": d.get("rating"),
-            "is_safe_for_user": d.get("is_safe_for_user"),
-        }
-        if d.get("jain_friendly"):
-            sd["jain_friendly"] = True
-        if d.get("allergens"):
-            sd["allergens"] = d["allergens"]
-        if d.get("eta_minutes") is not None:
-            sd["eta_minutes"] = d["eta_minutes"]
-        if d.get("unsafe_reasons"):
-            sd["unsafe_reasons"] = d["unsafe_reasons"]
-        dishes.append(sd)
-
-    out: dict[str, Any] = {
-        "ok": True,
-        "restaurant": {
-            "id": raw_rest.get("id"),
-            "name": raw_rest.get("name"),
-            "cuisine": raw_rest.get("cuisine"),
-            "description": raw_rest.get("description"),
-            "rating": raw_rest.get("rating"),
-            "is_open": raw_rest.get("is_open"),
-        },
-        "dishes": dishes,
+    """Keep only the get_menu fields the model needs."""
+    return _pick(parsed, ("ok",), ("note",)) | {
+        "restaurant": _pick(parsed["restaurant"], _MENU_RESTAURANT_FIELDS, ()),
+        "dishes": [
+            _pick(
+                dish,
+                (*_DISH_FIELDS, "is_safe_for_user"),
+                ("jain_friendly", "allergens", "eta_minutes", "unsafe_reasons"),
+            )
+            for dish in parsed["dishes"]
+        ],
     }
-    if parsed.get("note"):
-        out["note"] = parsed["note"]
-    return out
 
 
 def format_tool_payload_for_llm(tool_name: str, parsed: dict[str, Any]) -> str:
@@ -191,7 +154,7 @@ def format_tool_payload_for_llm(tool_name: str, parsed: dict[str, Any]) -> str:
     <untrusted_catalog_data>...</untrusted_catalog_data> instead of tagging every
     field individually (cuts ~27% overhead on search payloads).
     """
-    if parsed.get("ok") and tool_name in _COMPACTABLE_TOOLS:
+    if parsed["ok"] and tool_name in _COMPACTABLE_TOOLS:
         projected = (
             _project_search_for_llm(parsed)
             if tool_name == "search_restaurants"
@@ -202,42 +165,24 @@ def format_tool_payload_for_llm(tool_name: str, parsed: dict[str, Any]) -> str:
     return _compact_json(wrap_untrusted_catalog_payload(parsed))
 
 
-def compact_old_tool_message(tool_name: str | None, raw_content: Any) -> str | None:
+def compact_old_tool_message(tool_name: str | None, raw_content: str) -> str | None:
     """Return a 1-line stub for older turns' successful catalog ToolMessages."""
-    if tool_name not in _COMPACTABLE_TOOLS or not isinstance(raw_content, str):
+    if tool_name not in _COMPACTABLE_TOOLS:
         return None
-    text = raw_content.strip()
-    if text.startswith(_UNTRUSTED_OPEN) and text.endswith(_UNTRUSTED_CLOSE):
-        text = text[len(_UNTRUSTED_OPEN) : -len(_UNTRUSTED_CLOSE)]
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(parsed, dict) or not parsed.get("ok"):
-        return None
+    text = raw_content.removeprefix(_UNTRUSTED_OPEN).removesuffix(_UNTRUSTED_CLOSE)
+    parsed = json.loads(text)
     if tool_name == "search_restaurants":
-        shown_ids = [
-            str(r["id"]) for r in parsed.get("restaurants", ()) if isinstance(r, dict) and "id" in r
-        ]
-        return _compact_json(
-            {
-                "ok": True,
-                "compacted": True,
-                "total_count": parsed.get("total_count", len(shown_ids)),
-                "shown_ids": shown_ids,
-                "hint": "Re-call search_restaurants for full details.",
-            }
-        )
-    raw_rest = parsed.get("restaurant") or {}
-    return _compact_json(
-        {
-            "ok": True,
-            "compacted": True,
-            "restaurant_id": raw_rest.get("id"),
-            "dish_count": len(parsed.get("dishes", ())),
-            "hint": "Re-call get_menu for full details.",
+        stub = {
+            "total_count": parsed["total_count"],
+            "shown_ids": [r["id"] for r in parsed["restaurants"]],
         }
-    )
+    else:
+        stub = {
+            "restaurant_id": parsed["restaurant"]["id"],
+            "dish_count": len(parsed["dishes"]),
+        }
+    hint = f"Re-call {tool_name} for full details."
+    return _compact_json({"ok": True, "compacted": True, **stub, "hint": hint})
 
 
 def build_live_state_message(
@@ -251,20 +196,16 @@ def build_live_state_message(
 ) -> str:
     """Build dynamic per-turn read-only server state context kept separate from static rules."""
     allergens_str = ", ".join(user.allergens) if user.allergens else "none"
-    cart_items_count = sum(item.quantity for item in cart.items)
     cart_rest = (
-        _sanitize_header_untrusted(cart.restaurant.name)
-        if cart.restaurant is not None
-        else "none"
+        _sanitize_header_untrusted(cart.restaurant.name) if cart.restaurant is not None else "none"
     )
     if cart.items:
         lines = ", ".join(
             f"{item.quantity}x {_sanitize_header_untrusted(item.name)} ({item.dish_id})"
             for item in cart.items[:5]
         )
-        cart_line = (
-            f"{cart_items_count} item(s) from {cart_rest} [{lines}], total ₹{cart.total_inr}"
-        )
+        item_count = sum(item.quantity for item in cart.items)
+        cart_line = f"{item_count} item(s) from {cart_rest} [{lines}], total ₹{cart.total_inr}"
     else:
         cart_line = "empty"
 
@@ -295,33 +236,12 @@ def build_live_state_message(
     )
 
     return (
-        "[LIVE SERVER STATE - read-only context]\n"
+        "[SERVER STATE when the user sent the next message - read-only context]\n"
         f"city={user.city}; diet={user.diet}; allergens={allergens_str}; "
         f"budget=₹{user.default_budget}; "
-        f"has_saved_address={'yes' if bool(user.address) else 'no'}\n"
+        f"has_saved_address={'yes' if user.address else 'no'}\n"
         f"cart={cart_line}\n"
         f"pending_confirmation_id={pending_line}\n"
         f"past_favourites={memory_line}"
         f"{taint_line}"
     )
-
-
-def build_system_prompt(
-    user: AuthUser,
-    cart: CartResponse,
-    affinities: Sequence[DishAffinity],
-    *,
-    pending_confirmation_id: str | None = None,
-    pending_high_value: bool = False,
-    tainted_by_catalog: bool = False,
-) -> str:
-    """Combined prompt helper retained for unit tests checking header sanitization."""
-    live = build_live_state_message(
-        user,
-        cart,
-        affinities,
-        pending_confirmation_id=pending_confirmation_id,
-        pending_high_value=pending_high_value,
-        tainted_by_catalog=tainted_by_catalog,
-    )
-    return f"{STATIC_SYSTEM_PROMPT}\n\n{live}"

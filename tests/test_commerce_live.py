@@ -1,4 +1,4 @@
-"""Live integration tests for Step 3A Commerce Engine, M5 guardrails, and order simulator."""
+"""Live integration tests for commerce guardrails, checkout concurrency, and the simulator."""
 
 from __future__ import annotations
 
@@ -15,7 +15,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
+from app.services.cart import add_to_cart
 from app.services.catalog import search_restaurants
+from app.services.checkout import place_order, preview_order
 from app.services.geo import IST
 from app.services.guardrails import CommerceError
 from app.services.orders import cancel_order, track_order
@@ -517,6 +519,70 @@ def test_live_commerce_end_to_end_guardrails_simulator_and_isolation() -> None:
             assert r_takeaway.status_code == 200
             assert r_takeaway.json()["delivery_address"] is None
             assert r_takeaway.json()["eta_minutes"] is None
+        finally:
+            _delete_users(app, created_ids)
+            _assert_all_cascaded(db_url, created_ids)
+
+
+@pytest.mark.live
+def test_live_checkout_rejects_item_added_while_waiting_for_the_cart_lock() -> None:
+    """An add_to_cart that commits while place_order waits must not be ordered unpreviewed."""
+    restaurants, dishes = _load_catalog_fixtures()
+    open_ids = {r["id"] for r in restaurants if r["is_open"] and r["city"] == "Bengaluru"}
+    previewed = next(d for d in dishes if d["restaurant_id"] in open_ids and d["veg_type"] == "veg")
+    late = next(
+        d
+        for d in dishes
+        if d["restaurant_id"] == previewed["restaurant_id"]
+        and d["veg_type"] == "veg"
+        and d["id"] != previewed["id"]
+    )
+
+    async def _race(db_url: str, uid: UUID) -> None:
+        async with (
+            await psycopg.AsyncConnection.connect(db_url, connect_timeout=10) as adder,
+            await psycopg.AsyncConnection.connect(db_url, connect_timeout=10) as buyer,
+            await psycopg.AsyncConnection.connect(
+                db_url, connect_timeout=10, autocommit=True
+            ) as observer,
+        ):
+            user = await load_auth_user(buyer, uid)
+            await add_to_cart(buyer, user, dish_id=previewed["id"])
+            preview = await preview_order(buyer, user)
+            # The pooler reports its own PID to the client, so ask Postgres for the real one.
+            cur = await buyer.execute("SELECT pg_backend_pid()")
+            buyer_pid = (await cur.fetchone())[0]
+            await buyer.commit()
+
+            async with adder.transaction():
+                await add_to_cart(adder, user, dish_id=late["id"])  # Holds the cart row lock.
+                checkout = asyncio.create_task(
+                    place_order(buyer, user, confirmation_id=preview.confirmation_id)
+                )
+                async with asyncio.timeout(20):
+                    while True:
+                        cur = await observer.execute(
+                            "SELECT cardinality(pg_blocking_pids(%s))", (buyer_pid,)
+                        )
+                        if (await cur.fetchone())[0]:
+                            break
+
+            with pytest.raises(CommerceError) as exc_info:
+                await checkout
+            assert exc_info.value.code == "CART_CHANGED_AFTER_PREVIEW"
+
+    app = create_app()
+    created_ids: list[UUID] = []
+    with TestClient(app) as client:
+        db_url = app.state.settings.database_url.get_secret_value()
+        try:
+            resp = client.post(
+                "/api/eval/token",
+                json={"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500},
+            )
+            assert resp.status_code == 200, resp.text
+            created_ids.append(_token_uid(resp.json()["token"]))
+            asyncio.run(_race(db_url, created_ids[0]))
         finally:
             _delete_users(app, created_ids)
             _assert_all_cascaded(db_url, created_ids)

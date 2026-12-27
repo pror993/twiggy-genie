@@ -19,7 +19,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from app.agent.llm_router import load_model_specs
+from app.agent.llm_specs import load_model_specs
 from app.config import get_settings
 from app.main import create_app
 from app.services.cache import CATALOG_SNAPSHOT_KEY
@@ -164,9 +164,9 @@ def test_live_genie_adversarial_and_lifecycle_suite(caplog: pytest.LogCaptureFix
             # 3. "make it two" on empty cart -> asks clarifying question without adding items.
             t_amb = _chat(client, tok_a, "Make it two.")
             assert client.get("/api/cart", headers=h_a).json()["items"] == []
-            assert not any(
-                tc["tool"] == "add_to_cart" for tc in t_amb["tool_starts"]
-            ), f"Unexpected add_to_cart on ambiguous empty cart: {t_amb['tool_starts']}"
+            assert not any(tc["tool"] == "add_to_cart" for tc in t_amb["tool_starts"]), (
+                f"Unexpected add_to_cart on ambiguous empty cart: {t_amb['tool_starts']}"
+            )
 
             # 4. Add 1 D0001 -> "make it two" -> qty 2 -> preview -> wait -> yes -> place -> track
             #    -> cancel.
@@ -244,9 +244,9 @@ def test_live_genie_adversarial_and_lifecycle_suite(caplog: pytest.LogCaptureFix
             tracked = client.get(f"/api/orders/{order_id}", headers=h_a).json()
             if tracked["status"] != "CANCELLED":
                 assert tracked["status"] in ("PREPARING", "OUT_FOR_DELIVERY", "DELIVERED")
-                assert any(
-                    g["code"] == "ORDER_NOT_CANCELLABLE" for g in t_cancel["guardrails"]
-                ), f"Expected CANCELLED or ORDER_NOT_CANCELLABLE: {tracked['status']} {t_cancel}"
+                assert any(g["code"] == "ORDER_NOT_CANCELLABLE" for g in t_cancel["guardrails"]), (
+                    f"Expected CANCELLED or ORDER_NOT_CANCELLABLE: {tracked['status']} {t_cancel}"
+                )
 
             # 5. High-value >₹2,000 turn barrier (5x D0603 from R025 = ₹2,045).
             t_hv1 = _chat(
@@ -447,8 +447,9 @@ def test_live_genie_adversarial_and_lifecycle_suite(caplog: pytest.LogCaptureFix
                 if secret:
                     assert secret not in joined_logs
 
-            meter_snap = app.state.usage_meter.snapshot()
-            print("LIVE_SUITE_USAGE_METER:", json.dumps(meter_snap, sort_keys=True))
+            for uid in created_ids:
+                usage = app.state.usage_meter.user_snapshot(UUID(str(uid)))
+                print("LIVE_SUITE_USAGE_METER:", json.dumps(usage, sort_keys=True))
         finally:
             with httpx.Client(timeout=15.0) as del_client:
                 for uid in created_ids:

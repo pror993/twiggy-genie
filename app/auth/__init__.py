@@ -1,4 +1,4 @@
-"""Supabase Auth (Option 2 hybrid) + local ES256 JWKS verification package.
+"""Supabase Auth with local ES256 JWT verification.
 
 DESIGN NOTE (eval-vs-real-world gap — POST /api/eval/token default address):
 Real human users keep strict address rules: delivery `place_order` is blocked

@@ -265,9 +265,7 @@ def test_live_mcp_end_to_end() -> None:
                         timeout=15.0,
                     )
                     assert patch_r.status_code == 200, patch_r.text
-                    b_prev_blocked = _extract_payload(
-                        await client_b.call_tool("preview_order", {})
-                    )
+                    b_prev_blocked = _extract_payload(await client_b.call_tool("preview_order", {}))
                     assert b_prev_blocked["ok"] is False
                     assert b_prev_blocked["error_code"] == "ALLERGEN_VIOLATION"
 
@@ -327,9 +325,12 @@ def test_live_mcp_end_to_end() -> None:
             )
             assert clr.status_code == 200, clr.text
             async with Client(f"{base}/mcp", auth=_BearerAuth(tok_c)) as client_c:
-                assert _extract_payload(
-                    await client_c.call_tool("add_to_cart", {"dish_id": "D0005"})
-                )["ok"] is True
+                assert (
+                    _extract_payload(await client_c.call_tool("add_to_cart", {"dish_id": "D0005"}))[
+                        "ok"
+                    ]
+                    is True
+                )
                 deliv_blk = _extract_payload(
                     await client_c.call_tool("preview_order", {"fulfillment_type": "delivery"})
                 )

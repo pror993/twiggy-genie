@@ -18,42 +18,23 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from helpers import DummyPool, fake_settings, sample_user
+from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from pydantic import ValidationError
 
 from app import main as main_module
 from app.api import auth as auth_api
+from app.api import commerce as commerce_api
 from app.auth import deps as auth_deps
 from app.auth.deps import bind_current_user, get_mcp_current_user
 from app.auth.jwks import JWKSJWTVerifier, TokenVerificationError, VerifiedClaims
 from app.auth.supabase import SupabaseAuthClient, SupabaseAuthError, SupabaseSession
-from app.config import Settings
 from app.main import create_app
 from app.schemas.auth import AuthUser, EvalTokenRequest, ProfileUpdateRequest, SignupRequest
+from app.schemas.commerce import CartResponse
 from app.services.allergens import normalize_allergens, normalize_city, normalize_diet
 from app.services.geo import get_city_centroid
 from app.services.profiles import create_profile
-
-
-def _fake_settings() -> Settings:
-    return Settings(
-        _env_file=None,
-        database_url="postgresql://user:pass@localhost:5432/db",
-        supabase_url="https://example.supabase.co",
-        supabase_publishable_key="sb_publishable_dummy",
-        supabase_secret_key="sb_secret_dummy",
-    )
-
-
-class _DummyPool:
-    async def open(self, wait: bool = True) -> None:  # noqa: ARG002
-        return None
-
-    async def close(self) -> None:
-        return None
-
-    @asynccontextmanager
-    async def connection(self):
-        yield object()
 
 
 def _decode_user_id(token: str) -> UUID:
@@ -231,7 +212,7 @@ def test_jwks_verify_async_runs_off_event_loop(monkeypatch: pytest.MonkeyPatch) 
 def test_expired_jwt_rejected_401_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     private_key = ec.generate_private_key(ec.SECP256R1())
     public_key = private_key.public_key()
-    settings = _fake_settings()
+    settings = fake_settings()
     expired_token = jwt.encode(
         {
             "sub": str(uuid4()),
@@ -252,7 +233,7 @@ def test_expired_jwt_rejected_401_offline(monkeypatch: pytest.MonkeyPatch) -> No
     with pytest.raises(TokenVerificationError):
         verifier.verify(expired_token)
 
-    monkeypatch.setattr(main_module, "create_pool", lambda _settings: _DummyPool())
+    monkeypatch.setattr(main_module, "create_pool", lambda _settings: DummyPool())
     app = create_app(settings=settings)
     with TestClient(app) as client:
         monkeypatch.setattr(
@@ -270,7 +251,7 @@ def test_valid_jwt_missing_profile_rejected_401_offline(
 ) -> None:
     private_key = ec.generate_private_key(ec.SECP256R1())
     public_key = private_key.public_key()
-    settings = _fake_settings()
+    settings = fake_settings()
     valid_token = jwt.encode(
         {
             "sub": str(uuid4()),
@@ -285,7 +266,7 @@ def test_valid_jwt_missing_profile_rejected_401_offline(
     async def _missing_profile(_conn: object, _user_id: UUID, email: str | None = None):
         return None
 
-    monkeypatch.setattr(main_module, "create_pool", lambda _settings: _DummyPool())
+    monkeypatch.setattr(main_module, "create_pool", lambda _settings: DummyPool())
     monkeypatch.setattr(auth_deps, "load_auth_user", _missing_profile)
     app = create_app(settings=settings)
     with TestClient(app) as client:
@@ -368,11 +349,11 @@ def test_signup_validation_and_rollback_offline(monkeypatch: pytest.MonkeyPatch)
     async def _boom(*_args, **_kwargs):
         raise RuntimeError("simulated DB failure")
 
-    monkeypatch.setattr(main_module, "create_pool", lambda _settings: _DummyPool())
+    monkeypatch.setattr(main_module, "create_pool", lambda _settings: DummyPool())
     monkeypatch.setattr(auth_api, "normalize_and_validate_allergens", _fake_allergens)
     monkeypatch.setattr(auth_api, "create_profile", _boom)
 
-    app = create_app(settings=_fake_settings())
+    app = create_app(settings=fake_settings())
     with TestClient(app) as client:
         monkeypatch.setattr(app.state.supabase_auth, "signup", _fake_signup)
         monkeypatch.setattr(app.state.supabase_auth, "admin_delete_user", _fake_delete)
@@ -402,6 +383,86 @@ def test_signup_validation_and_rollback_offline(monkeypatch: pytest.MonkeyPatch)
         )
         assert r_rb.status_code == 500
         assert len(deleted) == 1
+
+
+def test_malformed_jwt_rejected_401_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(main_module, "create_pool", lambda _settings: DummyPool())
+    with TestClient(create_app(settings=fake_settings())) as client:
+        for token in ("garbage", "a.b.c", "eyJhbGciOiJFUzI1NiJ9.!!!.sig"):
+            resp = client.get("/api/profile", headers={"Authorization": f"Bearer {token}"})
+            assert resp.status_code == 401, token
+            assert resp.headers.get("www-authenticate") == "Bearer"
+
+
+@pytest.mark.parametrize("violation", [UniqueViolation, ForeignKeyViolation])
+def test_signup_for_existing_account_conflicts_without_deleting_it(
+    monkeypatch: pytest.MonkeyPatch,
+    violation: type[psycopg.Error],
+) -> None:
+    deleted: list[UUID] = []
+
+    async def _signup(email: str, _password: str) -> SupabaseSession:
+        return SupabaseSession(user_id=uuid4(), email=email, access_token="tok")
+
+    async def _delete(user_id: UUID) -> None:
+        deleted.append(user_id)
+
+    async def _allergens(_conn: object, _raw: list[str]) -> list[str]:
+        return []
+
+    async def _conflict(*_args, **_kwargs):
+        raise violation("simulated")
+
+    monkeypatch.setattr(main_module, "create_pool", lambda _settings: DummyPool())
+    monkeypatch.setattr(auth_api, "normalize_and_validate_allergens", _allergens)
+    monkeypatch.setattr(auth_api, "create_profile", _conflict)
+    app = create_app(settings=fake_settings())
+    with TestClient(app) as client:
+        monkeypatch.setattr(app.state.supabase_auth, "signup", _signup)
+        monkeypatch.setattr(app.state.supabase_auth, "admin_delete_user", _delete)
+        resp = client.post(
+            "/api/auth/signup",
+            json={
+                "email": "existing@twiggygenie.dev",
+                "password": "StrongPassword123!",
+                "city": "Delhi",
+                "diet": "veg",
+                "allergens": [],
+            },
+        )
+    assert resp.status_code == 409
+    assert deleted == []
+
+
+def test_db_dependency_commits_before_response_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[str] = []
+
+    class _RecordingPool(DummyPool):
+        @asynccontextmanager
+        async def connection(self):
+            yield object()
+            events.append("commit")
+
+    async def _view_cart(_conn, _user) -> CartResponse:
+        return CartResponse.empty(500)
+
+    monkeypatch.setattr(main_module, "create_pool", lambda _settings: _RecordingPool())
+    monkeypatch.setattr(commerce_api, "view_cart", _view_cart)
+    app = create_app(settings=fake_settings())
+    app.dependency_overrides[auth_deps.get_current_user] = lambda: sample_user()
+
+    async def _recording_app(scope, receive, send):
+        async def _send(message):
+            if message["type"] == "http.response.start":
+                events.append("response")
+            await send(message)
+
+        await app(scope, receive, _send)
+
+    with TestClient(app):
+        client = TestClient(_recording_app)
+        assert client.get("/api/cart").status_code == 200
+    assert events == ["commit", "response"]
 
 
 @pytest.mark.live

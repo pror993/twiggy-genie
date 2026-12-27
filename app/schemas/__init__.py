@@ -1,1 +1,1 @@
-"""Shared Pydantic request/response schemas (placeholder stub)."""
+"""Pydantic request/response schemas."""

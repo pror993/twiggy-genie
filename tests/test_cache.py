@@ -3,46 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
-from datetime import time
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from helpers import CatalogConn, DummyPool, catalog_row, fake_settings
 
 from app import main as main_module
 from app.api import profile as profile_api
 from app.auth import deps as auth_deps
 from app.auth.jwks import JWKSJWTVerifier, VerifiedClaims
-from app.config import Settings
 from app.main import create_app
 from app.schemas.auth import AuthUser
 from app.services.cache import CATALOG_SNAPSHOT_KEY, InMemoryTTLCache, profile_cache_key
 from app.services.catalog import load_catalog_snapshot
 from app.services.profiles import patch_profile_atomic
-
-
-def _fake_settings() -> Settings:
-    return Settings(
-        _env_file=None,
-        database_url="postgresql://user:pass@localhost:5432/db",
-        supabase_url="https://example.supabase.co",
-        supabase_publishable_key="sb_publishable_dummy",
-        supabase_secret_key="sb_secret_dummy",
-    )
-
-
-class _DummyPool:
-    async def open(self, wait: bool = True) -> None:  # noqa: ARG002
-        return None
-
-    async def close(self) -> None:
-        return None
-
-    @asynccontextmanager
-    async def connection(self):
-        yield object()
 
 
 def test_in_memory_ttl_cache_hits_expiry_eviction_and_disabled() -> None:
@@ -103,8 +79,8 @@ def test_resolve_user_caches_profile_refreshes_email_and_skips_none(
     cache = InMemoryTTLCache(enabled=True)
 
     async def _run() -> None:
-        u1 = await auth_deps.resolve_user_from_token("t1", verifier, object(), cache=cache)  # type: ignore[arg-type]
-        u2 = await auth_deps.resolve_user_from_token("t2", verifier, object(), cache=cache)  # type: ignore[arg-type]
+        u1 = await auth_deps.resolve_user("t1", verifier=verifier, pool=DummyPool(), cache=cache)  # type: ignore[arg-type]
+        u2 = await auth_deps.resolve_user("t2", verifier=verifier, pool=DummyPool(), cache=cache)  # type: ignore[arg-type]
         assert u1.email == "fresh@jwt.invalid"
         assert u2.email == "fresh@jwt.invalid"
         assert db_calls[0] == 1
@@ -112,14 +88,17 @@ def test_resolve_user_caches_profile_refreshes_email_and_skips_none(
         # Missing profile (None) must never be cached.
         cache.clear()
         return_none[0] = True
-        with pytest.raises(Exception):  # noqa: B017
-            await auth_deps.resolve_user_from_token("t3", verifier, object(), cache=cache)  # type: ignore[arg-type]
+        with pytest.raises(HTTPException):
+            await auth_deps.resolve_user("t3", verifier=verifier, pool=DummyPool(), cache=cache)  # type: ignore[arg-type]
         assert cache.get(profile_cache_key(uid)) is None
 
     asyncio.run(_run())
 
 
 def test_patch_profile_invalidates_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _no_prewarm(*_args) -> None:
+        return None
+
     uid = uuid4()
     db_state = {
         "user": AuthUser(
@@ -158,11 +137,12 @@ def test_patch_profile_invalidates_cache(monkeypatch: pytest.MonkeyPatch) -> Non
     async def _fake_verify(_token: str) -> VerifiedClaims:
         return VerifiedClaims(user_id=uid, email="u@twiggy.dev")
 
-    monkeypatch.setattr(main_module, "create_pool", lambda _settings: _DummyPool())
+    monkeypatch.setattr(main_module, "create_pool", lambda _settings: DummyPool())
+    monkeypatch.setattr(main_module, "_prewarm_catalog", _no_prewarm)
     monkeypatch.setattr(auth_deps, "load_auth_user", _fake_load)
     monkeypatch.setattr(profile_api, "patch_profile_atomic", _fake_patch)
 
-    app = create_app(settings=_fake_settings())
+    app = create_app(settings=fake_settings(cache_enabled=True))
     with TestClient(app) as client:
         monkeypatch.setattr(app.state.jwt_verifier, "verify_async", _fake_verify)
         headers = {"Authorization": "Bearer stub"}
@@ -185,66 +165,24 @@ def test_patch_profile_invalidates_cache(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_catalog_snapshot_caching_and_clear() -> None:
-    exec_count = [0]
-
-    class _FakeCursor:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-        async def execute(self, _sql):
-            exec_count[0] += 1
-
-        async def fetchall(self):
-            return [
-                (
-                    "R001",
-                    "Chaat Hub 1",
-                    "Bengaluru",
-                    "South Indian",
-                    "South Indian favourites in Bengaluru, cooked fresh.",
-                    13.04,
-                    77.61,
-                    4.7,
-                    time(10, 0),
-                    time(23, 0),
-                    True,
-                    2,
-                    "D0001",
-                    "Masala Dosa",
-                    "veg",
-                    False,
-                    3,
-                    200,
-                    12,
-                    4.4,
-                    [],
-                )
-            ]
-
-    class _FakeConn:
-        def cursor(self):
-            return _FakeCursor()
-
+    conn = CatalogConn(catalog_row())
     cache = InMemoryTTLCache(enabled=True)
 
     async def _run() -> None:
-        s1 = await load_catalog_snapshot(_FakeConn(), cache=cache, cache_ttl_seconds=60.0)  # type: ignore[arg-type]
-        s2 = await load_catalog_snapshot(_FakeConn(), cache=cache, cache_ttl_seconds=60.0)  # type: ignore[arg-type]
-        assert exec_count[0] == 1
+        s1 = await load_catalog_snapshot(conn, cache=cache, cache_ttl_seconds=60.0)  # type: ignore[arg-type]
+        s2 = await load_catalog_snapshot(conn, cache=cache, cache_ttl_seconds=60.0)  # type: ignore[arg-type]
+        assert conn.executions == 1
         assert s1 is s2
         assert cache.get(CATALOG_SNAPSHOT_KEY) is not None
-        assert SimpleNamespace(**s1.by_id["R001"].meta.model_dump()).id == "R001"
+        assert s1.by_id["R001"].meta.id == "R001"
         with pytest.raises(TypeError):
             s1.by_id["R999"] = s1.by_id["R001"]  # type: ignore[index]
         with pytest.raises(TypeError):
             s1.dishes_by_rest["R999"] = ()  # type: ignore[index]
 
         cache.clear()
-        await load_catalog_snapshot(_FakeConn(), cache=cache, cache_ttl_seconds=60.0)  # type: ignore[arg-type]
-        assert exec_count[0] == 2
+        await load_catalog_snapshot(conn, cache=cache, cache_ttl_seconds=60.0)  # type: ignore[arg-type]
+        assert conn.executions == 2
 
     asyncio.run(_run())
 
@@ -256,7 +194,7 @@ def test_cache_generation_lru_and_max_entries_validation() -> None:
     cache = InMemoryTTLCache(enabled=True, max_entries=2)
     gen_before = cache.get_generation("p")
     cache.delete("p")
-    assert cache.get_generation("p") == gen_before + 1
+    assert cache.get_generation("p") != gen_before
     assert cache.set_if_generation("p", "stale", 60.0, gen_before) is False
     assert cache.get("p") is None
     assert cache.set_if_generation("p", "fresh", 60.0, cache.get_generation("p")) is True
@@ -273,7 +211,7 @@ def test_cache_generation_lru_and_max_entries_validation() -> None:
     # clear() bumps global generation so even a cold/unseen read-miss cannot repopulate stale data.
     cold_gen = cache.get_generation("never-cached")
     cache.clear()
-    assert cache.get_generation("never-cached") == cold_gen + 1
+    assert cache.get_generation("never-cached") != cold_gen
     assert cache.set_if_generation("never-cached", "stale", 60.0, cold_gen) is False
     assert cache.get("never-cached") is None
 

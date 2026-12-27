@@ -9,11 +9,9 @@ import pytest
 
 from app.services.geo import (
     IST,
-    compute_city_centroid,
     estimate_eta_minutes,
     estimate_travel_minutes,
     haversine_km,
-    is_restaurant_open,
     is_within_open_hours,
 )
 
@@ -107,17 +105,3 @@ def test_open_hours_equal_times_is_24h() -> None:
 def test_open_hours_rejects_naive_datetime() -> None:
     with pytest.raises(ValueError):
         is_within_open_hours(time(10, 0), time(23, 0), at=datetime(2026, 12, 26, 12, 0))
-
-
-def test_is_restaurant_open_respects_flag() -> None:
-    midday = datetime(2026, 12, 26, 13, 0, tzinfo=IST)
-    assert is_restaurant_open(False, time(10, 0), time(23, 0), at=midday) is False
-    assert is_restaurant_open(True, time(10, 0), time(23, 0), at=midday) is True
-
-
-def test_compute_city_centroid() -> None:
-    lat, lng = compute_city_centroid([(12.0, 77.0), (14.0, 79.0)])
-    assert lat == 13.0
-    assert lng == 78.0
-    with pytest.raises(ValueError):
-        compute_city_centroid([])

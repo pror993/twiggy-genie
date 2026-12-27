@@ -12,10 +12,13 @@ import psycopg
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from psycopg_pool import PoolTimeout
+from langgraph.checkpoint.memory import InMemorySaver
+from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
-from app.agent.graph import ThreadRegistry, build_genie_graph
-from app.agent.llm_router import LLMRouter, load_model_specs
+from app.agent.graph import build_genie_graph
+from app.agent.llm_router import LLMRouter
+from app.agent.llm_specs import load_model_specs
+from app.agent.threads import ThreadRegistry
 from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.commerce import router as commerce_router
@@ -28,7 +31,7 @@ from app.auth.supabase import SupabaseAuthClient
 from app.config import Settings, get_settings
 from app.db import create_pool
 from app.mcp.server import create_mcp_app
-from app.services.cache import InMemoryTTLCache
+from app.services.cache import CacheBackend, InMemoryTTLCache
 from app.services.catalog import load_catalog_snapshot
 from app.services.guardrails import CommerceError
 from app.services.telemetry import RequestTelemetryMiddleware, UsageMeter
@@ -36,8 +39,23 @@ from app.services.telemetry import RequestTelemetryMiddleware, UsageMeter
 logger = logging.getLogger(__name__)
 
 
+async def _prewarm_catalog(
+    pool: AsyncConnectionPool,
+    cache: CacheBackend,
+    ttl_seconds: float,
+) -> None:
+    """Load the catalog snapshot at startup; on failure the first request loads it instead."""
+    try:
+        async with asyncio.timeout(12.0), pool.connection() as conn:
+            await load_catalog_snapshot(conn, cache=cache, cache_ttl_seconds=ttl_seconds)
+    except (psycopg.Error, PoolTimeout, TimeoutError):
+        logger.warning("Catalog cache pre-warm skipped due to transient DB timeout/error.")
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the FastAPI application with Streamable HTTP /mcp."""
+    # Telemetry events are INFO logs, which Python drops without a configured handler.
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     resolved = settings or get_settings()
 
     # Build MCP server + session_manager up front so lifespan can enter session_manager.run().
@@ -55,9 +73,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         pool = create_pool(resolved)
         await pool.open(wait=True)
-        http_client: httpx.AsyncClient | None = None
+        http_client = httpx.AsyncClient(timeout=15.0)
         try:
-            http_client = httpx.AsyncClient(timeout=15.0)
             app.state.settings = resolved
             app.state.db_pool = pool
             app.state.http_client = http_client
@@ -78,7 +95,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 mode=resolved.llm_routing_mode,
                 cooldown_seconds=resolved.llm_cooldown_seconds,
                 timeout_seconds=resolved.llm_timeout_seconds,
-                on_call=lambda tel, uid=None: usage_meter.record_llm_call(
+                on_call=lambda tel, uid: usage_meter.record_llm_call(
                     provider=tel.provider,
                     model=tel.model,
                     model_alias=tel.name,
@@ -95,42 +112,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     user_id=uid,
                 ),
             )
-            app.state.thread_registry = ThreadRegistry()
-            app.state.genie_graph = build_genie_graph(usage_meter=usage_meter)
-            app.state.mcp_server = mcp_server
+            checkpointer = InMemorySaver()
+            app.state.thread_registry = ThreadRegistry(on_evict=checkpointer.delete_thread)
+            app.state.genie_graph = build_genie_graph(checkpointer, usage_meter=usage_meter)
             app.state.mcp_asgi_app = mcp_asgi_app
-            if resolved.cache_enabled and hasattr(pool, "connection"):
-                try:
-                    async def _prewarm() -> None:
-                        async with pool.connection() as conn:
-                            # Skip cleanly for minimal offline test pool stubs.
-                            if not hasattr(conn, "cursor"):
-                                return
-                            await load_catalog_snapshot(
-                                conn,
-                                cache=app.state.cache,
-                                cache_ttl_seconds=resolved.catalog_cache_ttl_seconds,
-                            )
-
-                    await asyncio.wait_for(_prewarm(), timeout=12.0)
-                except (psycopg.Error, PoolTimeout, TimeoutError):
-                    logger.warning(
-                        "Catalog cache pre-warm skipped due to transient DB timeout/error.",
-                        exc_info=False,
-                    )
+            if resolved.cache_enabled:
+                await _prewarm_catalog(pool, app.state.cache, resolved.catalog_cache_ttl_seconds)
             async with mcp_server.session_manager.run():
                 yield
         finally:
             try:
-                if http_client is not None:
-                    await http_client.aclose()
+                await http_client.aclose()
             finally:
                 await pool.close()
 
     application = FastAPI(title="Twiggy Genie API", version="0.1.0", lifespan=lifespan)
 
     # Pure ASGI HTTP request telemetry (safe for SSE / Streamable HTTP).
-    application.add_middleware(RequestTelemetryMiddleware, meter=usage_meter)
+    application.add_middleware(RequestTelemetryMiddleware)
 
     # CORSMiddleware wraps the entire app (strictly outside MCPAuthMiddleware) so browser
     # OPTIONS /mcp and PATCH /api/profile preflights succeed and expose Mcp-Session-Id.

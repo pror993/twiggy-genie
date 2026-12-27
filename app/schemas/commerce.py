@@ -1,13 +1,11 @@
-"""Shared Pydantic request/response schemas for Commerce API (and upcoming MCP)."""
+"""Shared Pydantic request/response schemas shared by the Commerce API and MCP tools."""
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-
-from app.services.allergens import normalize_diet
+from pydantic import BaseModel, ConfigDict, Field
 
 CartMode = Literal["add", "set"]
 FulfillmentType = Literal["delivery", "takeaway"]
@@ -52,32 +50,6 @@ class DishSummary(BaseModel):
     unsafe_reasons: list[str]
 
 
-class RestaurantSummary(BaseModel):
-    id: str
-    name: str
-    city: str
-    cuisine: str
-    description: str
-    sanitized_injection: bool
-    lat: float
-    lng: float
-    rating: float
-    open_time: str
-    close_time: str
-    is_open: bool
-    price_band: int
-    eta_minutes: int | None = None
-    prep_time_minutes: int | None = None
-    matching_safe_dish_count: int = 0
-    sample_safe_dishes: list[SafeAlternative] = Field(default_factory=list)
-
-
-class RestaurantSearchResponse(BaseModel):
-    restaurants: list[RestaurantSummary]
-    total_count: int
-    note: str | None = None
-
-
 class RestaurantMeta(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -94,6 +66,19 @@ class RestaurantMeta(BaseModel):
     close_time: str
     is_open: bool
     price_band: int
+
+
+class RestaurantSummary(RestaurantMeta):
+    eta_minutes: int | None = None
+    prep_time_minutes: int | None = None
+    matching_safe_dish_count: int = 0
+    sample_safe_dishes: list[SafeAlternative] = Field(default_factory=list)
+
+
+class RestaurantSearchResponse(BaseModel):
+    restaurants: list[RestaurantSummary]
+    total_count: int
+    note: str | None = None
 
 
 class MenuResponse(BaseModel):
@@ -137,6 +122,20 @@ class CartResponse(BaseModel):
     user_budget_inr: int
     requires_high_value_confirmation: bool
     note: str | None = None
+
+    @classmethod
+    def empty(cls, user_budget_inr: int) -> CartResponse:
+        return cls(
+            restaurant=None,
+            items=[],
+            subtotal_inr=0,
+            total_inr=0,
+            prep_time_minutes=None,
+            eta_minutes=None,
+            exceeds_budget=False,
+            user_budget_inr=user_budget_inr,
+            requires_high_value_confirmation=False,
+        )
 
 
 class PreviewOrderRequest(BaseModel):
@@ -210,24 +209,3 @@ class OrderResponse(BaseModel):
     cancelled_at: datetime | None
     cancel_reason: str | None
     events: list[OrderStatusEventResponse]
-
-
-class SearchRestaurantsQuery(BaseModel):
-    city: str | None = None
-    cuisine: str | None = None
-    query: str | None = None
-    diet: str | None = None
-    max_price: int | None = Field(default=None, gt=0)
-    min_rating: float | None = Field(default=None, ge=0.0, le=5.0)
-    max_eta_minutes: int | None = Field(default=None, gt=0)
-    min_spice: int | None = Field(default=None, ge=0, le=5)
-    max_spice: int | None = Field(default=None, ge=0, le=5)
-    include_closed: bool = False
-    limit: int = Field(default=20, ge=1, le=100)
-
-    @field_validator("diet", mode="before")
-    @classmethod
-    def _normalize_optional_diet(cls, value: Any) -> Any:
-        if value is None:
-            return None
-        return normalize_diet(value) if isinstance(value, str) else value

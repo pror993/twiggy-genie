@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from typing import Annotated
 
 import psycopg
-from fastapi import Request
+from fastapi import Depends, Request
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
 from app.config import Settings
@@ -28,24 +28,22 @@ def create_pool(settings: Settings) -> AsyncConnectionPool:
     )
 
 
-@asynccontextmanager
-async def pool_connection(pool: AsyncConnectionPool) -> AsyncIterator[psycopg.AsyncConnection]:
-    """Borrow a pooled async Postgres connection and return it cleanly on exit."""
+async def get_db(request: Request) -> AsyncIterator[psycopg.AsyncConnection]:
+    """FastAPI dependency yielding a pooled async Postgres connection."""
+    pool: AsyncConnectionPool = request.app.state.db_pool
     async with pool.connection() as conn:
         yield conn
 
 
-async def get_db(request: Request) -> AsyncIterator[psycopg.AsyncConnection]:
-    """FastAPI dependency yielding a pooled async Postgres connection."""
-    pool: AsyncConnectionPool = request.app.state.db_pool
-    async with pool_connection(pool) as conn:
-        yield conn
+# scope="function" commits and releases the connection before the response is sent; FastAPI's
+# default scope would do both afterwards.
+DbConn = Annotated[psycopg.AsyncConnection, Depends(get_db, scope="function")]
 
 
 async def check_db_health(pool: AsyncConnectionPool) -> bool:
     """Run SELECT 1 against Postgres without leaking connection details on error."""
     try:
-        async with pool_connection(pool) as conn, conn.cursor() as cur:
+        async with pool.connection() as conn, conn.cursor() as cur:
             await cur.execute("SELECT 1")
             row = await cur.fetchone()
             return row == (1,)

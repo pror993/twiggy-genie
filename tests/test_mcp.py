@@ -5,8 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -14,11 +12,11 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
+from helpers import NOW, DummyPool, fake_settings, sample_meta, sample_order, sample_user
 from mcp.client import Client
 
 from app import main as main_module
 from app.auth.deps import bind_current_user
-from app.config import Settings
 from app.main import create_app
 from app.mcp import server as mcp_server_module
 from app.schemas.auth import AuthUser
@@ -26,9 +24,6 @@ from app.schemas.commerce import (
     CartResponse,
     MenuResponse,
     OrderPreviewResponse,
-    OrderResponse,
-    OrderStatusEventResponse,
-    RestaurantMeta,
     RestaurantSearchResponse,
 )
 from app.services.guardrails import CommerceError
@@ -46,60 +41,6 @@ EXPECTED_TOOLS = {
 FORBIDDEN_INPUTS = {"user_id", "delivery_address", "at_time"}
 
 
-def _fake_settings() -> Settings:
-    return Settings(
-        _env_file=None,
-        database_url="postgresql://user:pass@localhost:5432/db",
-        supabase_url="https://example.supabase.co",
-        supabase_publishable_key="sb_publishable_dummy",
-        supabase_secret_key="sb_secret_dummy",
-    )
-
-
-class _DummyPool:
-    async def open(self, wait: bool = True) -> None:  # noqa: ARG002
-        return None
-
-    async def close(self) -> None:
-        return None
-
-    @asynccontextmanager
-    async def connection(self):
-        yield object()
-
-
-def _test_user() -> AuthUser:
-    return AuthUser(
-        id=uuid4(),
-        city="Bengaluru",
-        address="1 MG Road, Bengaluru",
-        lat=12.975,
-        lng=77.606,
-        diet="veg",
-        allergens=("peanut",),
-        default_budget=500,
-        is_eval=True,
-    )
-
-
-def _sample_meta() -> RestaurantMeta:
-    return RestaurantMeta(
-        id="R001",
-        name="Chaat Hub 1",
-        city="Bengaluru",
-        cuisine="South Indian",
-        description="South Indian favourites in Bengaluru, cooked fresh.",
-        sanitized_injection=False,
-        lat=13.04,
-        lng=77.61,
-        rating=4.7,
-        open_time="10:00",
-        close_time="23:00",
-        is_open=True,
-        price_band=2,
-    )
-
-
 def _extract_tool_payload(result) -> dict:
     if result.structured_content is not None:
         return result.structured_content
@@ -110,7 +51,7 @@ def _extract_tool_payload(result) -> dict:
 def test_mcp_cors_preflight_and_auth_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
     private_key = ec.generate_private_key(ec.SECP256R1())
     public_key = private_key.public_key()
-    settings = _fake_settings()
+    settings = fake_settings()
     expired_token = jwt.encode(
         {
             "sub": str(uuid4()),
@@ -122,7 +63,7 @@ def test_mcp_cors_preflight_and_auth_rejection(monkeypatch: pytest.MonkeyPatch) 
         algorithm="ES256",
     )
 
-    monkeypatch.setattr(main_module, "create_pool", lambda _settings: _DummyPool())
+    monkeypatch.setattr(main_module, "create_pool", lambda _settings: DummyPool())
     app = create_app(settings=settings)
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         monkeypatch.setattr(
@@ -178,7 +119,7 @@ def test_mcp_cors_preflight_and_auth_rejection(monkeypatch: pytest.MonkeyPatch) 
 def test_mcp_transport_security_rejects_disallowed_host_421(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    user = _test_user()
+    user = sample_user()
 
     async def _fake_resolve(
         _token: str,
@@ -190,9 +131,9 @@ def test_mcp_transport_security_rejects_disallowed_host_421(
     ) -> AuthUser:
         return user
 
-    monkeypatch.setattr(main_module, "create_pool", lambda _settings: _DummyPool())
-    monkeypatch.setattr(mcp_server_module, "resolve_user_without_pinning", _fake_resolve)
-    app = create_app(settings=_fake_settings())
+    monkeypatch.setattr(main_module, "create_pool", lambda _settings: DummyPool())
+    monkeypatch.setattr(mcp_server_module, "resolve_user", _fake_resolve)
+    app = create_app(settings=fake_settings())
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         resp = client.post(
             "/mcp",
@@ -220,9 +161,7 @@ def test_mcp_transport_security_rejects_disallowed_host_421(
 def test_mcp_high_value_confirmation_gate_offline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    user = _test_user()
-    now = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
-    meta = _sample_meta()
+    user = sample_user()
     state = {"consumed": False}
 
     async def _fake_place(
@@ -245,33 +184,16 @@ def test_mcp_high_value_confirmation_gate_offline(
                 details={"total_inr": 2400, "threshold_inr": 2000},
             )
         state["consumed"] = True
-        return OrderResponse(
-            order_id="ord-hv",
-            confirmation_id="conf-hv",
-            status="PLACED",
-            fulfillment_type="delivery",
-            restaurant=meta,
-            items=[],
-            total_inr=2400,
-            prep_time_minutes=15,
-            eta_minutes=25,
-            delivery_address=user.address,
-            delivery_lat=user.lat,
-            delivery_lng=user.lng,
-            placed_at=now,
-            cancelled_at=None,
-            cancel_reason=None,
-            events=[OrderStatusEventResponse(status="PLACED", source="mcp", created_at=now)],
-        )
+        return sample_order(user, order_id="ord-hv", confirmation_id="conf-hv", total_inr=2400)
 
     async def _fake_load_user(_conn, _uid, email=None):  # noqa: ARG001
         return user
 
     monkeypatch.setattr(mcp_server_module, "load_auth_user", _fake_load_user)
-    monkeypatch.setattr(mcp_server_module.orders_service, "place_order", _fake_place)
+    monkeypatch.setattr(mcp_server_module.checkout_service, "place_order", _fake_place)
     mcp_server, _ = mcp_server_module.create_mcp_app(
-        _fake_settings(),
-        get_pool=lambda: _DummyPool(),  # type: ignore[arg-type,return-value]
+        fake_settings(),
+        get_pool=lambda: DummyPool(),  # type: ignore[arg-type,return-value]
         get_verifier=lambda: None,  # type: ignore[arg-type,return-value]
     )
 
@@ -304,9 +226,8 @@ def test_mcp_high_value_confirmation_gate_offline(
 def test_mcp_exact_tools_schemas_and_structured_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    user = _test_user()
-    now = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
-    meta = _sample_meta()
+    user = sample_user()
+    meta = sample_meta()
 
     async def _fake_search(_conn, got_user, **_kwargs):
         assert got_user.id == user.id
@@ -341,23 +262,13 @@ def test_mcp_exact_tools_schemas_and_structured_errors(
 
     async def _fake_view(_conn, got_user):
         assert got_user.id == user.id
-        return CartResponse(
-            restaurant=None,
-            items=[],
-            subtotal_inr=0,
-            total_inr=0,
-            prep_time_minutes=None,
-            eta_minutes=None,
-            exceeds_budget=False,
-            user_budget_inr=500,
-            requires_high_value_confirmation=False,
-        )
+        return CartResponse.empty(500)
 
     async def _fake_preview(_conn, got_user, fulfillment_type="delivery"):
         assert got_user.id == user.id
         return OrderPreviewResponse(
             confirmation_id="conf-1",
-            expires_at=now,
+            expires_at=NOW,
             fulfillment_type=fulfillment_type,
             restaurant=meta,
             items=[],
@@ -372,24 +283,7 @@ def test_mcp_exact_tools_schemas_and_structured_errors(
             cart_hash="abc",
         )
 
-    sample_order = OrderResponse(
-        order_id="ord-1",
-        confirmation_id="conf-1",
-        status="PLACED",
-        fulfillment_type="delivery",
-        restaurant=meta,
-        items=[],
-        total_inr=250,
-        prep_time_minutes=10,
-        eta_minutes=20,
-        delivery_address=user.address,
-        delivery_lat=user.lat,
-        delivery_lng=user.lng,
-        placed_at=now,
-        cancelled_at=None,
-        cancel_reason=None,
-        events=[OrderStatusEventResponse(status="PLACED", source="mcp", created_at=now)],
-    )
+    order = sample_order(user)
 
     async def _fake_place(
         _conn,
@@ -402,19 +296,19 @@ def test_mcp_exact_tools_schemas_and_structured_errors(
         assert confirmation_id == "conf-1"
         assert source == "mcp"
         assert high_value_confirmed is False
-        return sample_order
+        return order
 
     async def _fake_track(_conn, got_user, order_id):
         assert got_user.id == user.id
         assert order_id == "ord-1"
-        return sample_order
+        return order
 
     async def _fake_cancel(_conn, got_user, order_id, reason=None, source="mcp"):
         assert got_user.id == user.id
         assert order_id == "ord-1"
         assert source == "mcp"
-        return sample_order.model_copy(
-            update={"status": "CANCELLED", "cancelled_at": now, "cancel_reason": reason}
+        return order.model_copy(
+            update={"status": "CANCELLED", "cancelled_at": NOW, "cancel_reason": reason}
         )
 
     async def _fake_load_user(_conn, _uid, email=None):  # noqa: ARG001
@@ -425,18 +319,14 @@ def test_mcp_exact_tools_schemas_and_structured_errors(
     monkeypatch.setattr(mcp_server_module.catalog_service, "get_menu", _fake_menu)
     monkeypatch.setattr(mcp_server_module.cart_service, "add_to_cart", _fake_add)
     monkeypatch.setattr(mcp_server_module.cart_service, "view_cart", _fake_view)
-    monkeypatch.setattr(mcp_server_module.orders_service, "preview_order", _fake_preview)
-    async def _fake_load_user(_conn, _uid, email=None):  # noqa: ARG001
-        return user
-
-    monkeypatch.setattr(mcp_server_module, "load_auth_user", _fake_load_user)
-    monkeypatch.setattr(mcp_server_module.orders_service, "place_order", _fake_place)
+    monkeypatch.setattr(mcp_server_module.checkout_service, "preview_order", _fake_preview)
+    monkeypatch.setattr(mcp_server_module.checkout_service, "place_order", _fake_place)
     monkeypatch.setattr(mcp_server_module.orders_service, "track_order", _fake_track)
     monkeypatch.setattr(mcp_server_module.orders_service, "cancel_order", _fake_cancel)
 
     mcp_server, _ = mcp_server_module.create_mcp_app(
-        _fake_settings(),
-        get_pool=lambda: _DummyPool(),  # type: ignore[arg-type,return-value]
+        fake_settings(),
+        get_pool=lambda: DummyPool(),  # type: ignore[arg-type,return-value]
         get_verifier=lambda: None,  # type: ignore[arg-type,return-value]
     )
 

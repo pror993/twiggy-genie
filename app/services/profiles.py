@@ -12,6 +12,8 @@ from app.schemas.auth import AuthUser
 from app.services.allergens import normalize_and_validate_allergens
 from app.services.cache import CacheBackend, profile_cache_key
 
+EVAL_EMAIL_DOMAIN = "eval.twiggy.local"
+
 
 async def load_auth_user(
     conn: psycopg.AsyncConnection,
@@ -123,7 +125,7 @@ async def patch_profile_atomic(
     """
     async with conn.transaction():
         normalized_allergens: list[str] | None = None
-        if "allergens" in updates and updates["allergens"] is not None:
+        if "allergens" in updates:
             normalized_allergens = await normalize_and_validate_allergens(
                 conn, updates["allergens"]
             )
@@ -143,9 +145,9 @@ async def patch_profile_atomic(
                 raise LookupError("User profile not found.")
 
             city = updates.get("city", current[0])
-            address = updates["address"] if "address" in updates else current[1]
-            lat = updates["lat"] if "lat" in updates else current[2]
-            lng = updates["lng"] if "lng" in updates else current[3]
+            address = updates.get("address", current[1])
+            lat = updates.get("lat", current[2])
+            lng = updates.get("lng", current[3])
             diet = updates.get("diet", current[4])
             default_budget = updates.get("default_budget", current[5])
             is_eval = bool(current[6])

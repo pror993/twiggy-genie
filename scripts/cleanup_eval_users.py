@@ -20,9 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.api.auth import EVAL_EMAIL_DOMAIN  # noqa: E402
 from app.auth.supabase import SupabaseAuthClient  # noqa: E402
 from app.config import get_settings  # noqa: E402
+from app.services.profiles import EVAL_EMAIL_DOMAIN  # noqa: E402
 
 
 def _is_eval_email(email: str | None) -> bool:

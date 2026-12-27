@@ -14,7 +14,7 @@ def _split_csv(value: str) -> list[str]:
 
 
 class Settings(BaseSettings):
-    """Runtime settings for Twiggy Genie backend (Option 2: Supabase Auth + Session pooler)."""
+    """Runtime settings for Twiggy Genie backend."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
