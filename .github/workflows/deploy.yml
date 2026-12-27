@@ -1,0 +1,71 @@
+name: Test and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  REGION: europe-west3
+  IMAGES: europe-west3-docker.pkg.dev/project-717c0d86-31ea-4e30-9ce/twiggy
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      # Placeholders: settings are required at import, but offline tests never connect.
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+      SUPABASE_URL: https://ci.supabase.co
+      SUPABASE_PUBLISHABLE_KEY: ci
+      SUPABASE_SECRET_KEY: ci
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run pytest -q -m "not live"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci && npm test && npm run build
+        working-directory: frontend
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # exchanged for a short-lived Google token; no key is stored
+    concurrency:
+      group: deploy-${{ matrix.service }}
+    strategy:
+      matrix:
+        include:
+          - { service: api, context: ., check: /health }
+          - { service: web, context: frontend, check: / }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/491749969936/locations/global/workloadIdentityPools/github/providers/twiggy-genie
+          service_account: github-deploy@project-717c0d86-31ea-4e30-9ce.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Build and push image
+        run: |
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+          docker build --tag "$IMAGES/${{ matrix.service }}:$GITHUB_SHA" ${{ matrix.context }}
+          docker push "$IMAGES/${{ matrix.service }}:$GITHUB_SHA"
+      # Only the image changes; env vars, secrets, and scaling stay as set on the service.
+      - name: Deploy
+        run: |
+          gcloud run deploy "twiggy-genie-${{ matrix.service }}" --quiet \
+            --project project-717c0d86-31ea-4e30-9ce --region "$REGION" \
+            --image "$IMAGES/${{ matrix.service }}:$GITHUB_SHA"
+      - name: Check the live service
+        run: curl --fail --silent --show-error --retry 5 --retry-all-errors "https://twiggy-genie-${{ matrix.service }}-491749969936.${REGION}.run.app${{ matrix.check }}"
