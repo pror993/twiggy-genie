@@ -237,8 +237,6 @@ Running more copies would first need shared storage for these.
 
 ## Known gaps
 
-- **MCP outputs are loosely described.** Tools return consistent data, but the published output format is
-  just "an object" and does not list each field.
 - **A restart or new deployment clears chats.** Carts and orders are safe in the database.
 - **"Yes" is judged by the model.** Code requires a new message after the bill, but not the word "yes".
 - **Opening hours are not enforced.** We use the dataset's open or closed flag. Otherwise tests run at

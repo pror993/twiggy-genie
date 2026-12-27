@@ -28,15 +28,16 @@ from app.schemas.commerce import (
 )
 from app.services.guardrails import CommerceError
 
+# Tool name -> a field its success output must declare.
 EXPECTED_TOOLS = {
-    "search_restaurants",
-    "get_menu",
-    "add_to_cart",
-    "view_cart",
-    "preview_order",
-    "place_order",
-    "track_order",
-    "cancel_order",
+    "search_restaurants": "restaurants",
+    "get_menu": "dishes",
+    "add_to_cart": "items",
+    "view_cart": "items",
+    "preview_order": "confirmation_id",
+    "place_order": "order_id",
+    "track_order": "status",
+    "cancel_order": "status",
 }
 FORBIDDEN_INPUTS = {"user_id", "delivery_address", "at_time"}
 
@@ -334,12 +335,23 @@ def test_mcp_exact_tools_schemas_and_structured_errors(
         async with Client(mcp_server) as client:
             listed = await client.list_tools()
             names = {tool.name for tool in listed.tools}
-            assert names == EXPECTED_TOOLS
+            assert names == EXPECTED_TOOLS.keys()
 
             for tool in listed.tools:
                 props = set((tool.input_schema or {}).get("properties", {}).keys())
                 leaked = props & FORBIDDEN_INPUTS
                 assert not leaked, f"{tool.name} leaked {leaked}"
+
+                # Clients see every success field and the shared error shape, not just "an object".
+                schema = tool.output_schema
+                assert schema["type"] == "object"
+                success, error = (
+                    schema["$defs"][option["$ref"].rsplit("/", 1)[-1]] for option in schema["anyOf"]
+                )
+                assert success["properties"]["ok"]["const"] is True
+                assert EXPECTED_TOOLS[tool.name] in success["required"]
+                assert error["properties"]["ok"]["const"] is False
+                assert {"ok", "error_code", "message", "details"} == set(error["required"])
 
             with bind_current_user(user):
                 s = _extract_tool_payload(await client.call_tool("search_restaurants", {}))

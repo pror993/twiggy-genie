@@ -75,7 +75,7 @@ settings format; we have not recorded a full order from each of them.
 | --- | --- |
 | **M1** Accounts and profile | Sign up, log in, and save address, diet, allergies and budget. Carts and orders are private to each user. |
 | **M2** Food API | Search by cuisine, diet, price, rating, spice and delivery time; menus; carts; and orders that move from placed to delivered. Closed restaurants cannot take orders. |
-| **M3** MCP server | All 8 tools, with a separate login per user. Inputs have a defined type for each field. Outputs are only described as a general object, which is a [known gap](ARCHITECTURE.md#known-gaps). |
+| **M3** MCP server | All 8 tools, with a separate login per user. Every input and output field has a published type, for both successes and errors. |
 | **M4** Genie | Understands follow-ups such as "make it two", asks when a request is unclear, and waits for a yes. |
 | **M5** Safety rules in code | Allergies, diet, a second check above ₹2,000, and protection from instructions hidden in restaurant text. |
 | **M6** Evals | A script that runs the 40 sample requests, results below. |

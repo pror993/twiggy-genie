@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 CartMode = Literal["add", "set"]
 FulfillmentType = Literal["delivery", "takeaway"]
@@ -209,3 +209,39 @@ class OrderResponse(BaseModel):
     cancelled_at: datetime | None
     cancel_reason: str | None
     events: list[OrderStatusEventResponse]
+
+
+class ToolError(BaseModel):
+    """Why a tool call was refused. `details` can include safe_alternatives."""
+
+    ok: Literal[False]
+    error_code: str
+    message: str
+    details: dict[str, Any]
+
+
+class SearchSuccess(RestaurantSearchResponse):
+    ok: Literal[True]
+
+
+class MenuSuccess(MenuResponse):
+    ok: Literal[True]
+
+
+class CartSuccess(CartResponse):
+    ok: Literal[True]
+
+
+class PreviewSuccess(OrderPreviewResponse):
+    ok: Literal[True]
+
+
+class OrderSuccess(OrderResponse):
+    ok: Literal[True]
+
+
+class ToolResult[SuccessT: BaseModel](RootModel[SuccessT | ToolError]):
+    """An MCP tool's published output: its success shape or a ToolError, told apart by `ok`."""
+
+    # MCP requires an object at the schema root, which a bare union does not declare.
+    model_config = ConfigDict(json_schema_extra={"type": "object"})
